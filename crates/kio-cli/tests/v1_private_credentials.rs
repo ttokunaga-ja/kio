@@ -56,7 +56,12 @@ fn malformed_plain_credential_stays_out_of_terminal_and_error_log() {
         let mut run = command(
             &root,
             &home,
-            &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
+            &[
+                "adapter",
+                "secrets",
+                "--send-secrets",
+                "mistral_ocr_markdownize",
+            ],
         );
         if json_mode {
             run.arg("--json");

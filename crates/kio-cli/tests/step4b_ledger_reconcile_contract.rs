@@ -311,7 +311,7 @@ fn qa14_restore_detection_gates_new_submissions() {
     // advances for the first time.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["alpha"])).unwrap();
     json_success(&dir, &["index", "--yes"]);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
     json_success_mock_send(&dir, &["batch", "resume"]);
 
     let ledger = ledger_path(&dir);
@@ -322,7 +322,7 @@ fn qa14_restore_detection_gates_new_submissions() {
     // point the snapshot captured.
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["beta"])).unwrap();
     json_success(&dir, &["index", "--yes"]);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
     json_success_mock_send(&dir, &["batch", "resume"]);
 
     // A third file's task is enqueued BEFORE the restore, so the restore
@@ -331,7 +331,7 @@ fn qa14_restore_detection_gates_new_submissions() {
     // (`batch resume`, below) is under test.
     fs::write(dir.path().join("c.pdf"), fake_pdf(&["gamma"])).unwrap();
     json_success(&dir, &["index", "--yes"]);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
 
     let checkpoint_path = ledger.with_file_name("cost-ledger.sqlite.checkpoint.json");
     let checkpoint_before_restore = fs::read(&checkpoint_path).unwrap();
@@ -392,7 +392,7 @@ fn qa14_sequence_gap_preserves_local_status_as_unknown_without_mutating_lifecycl
     init(&dir);
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["alpha"])).unwrap();
     json_success(&dir, &["index", "--yes"]);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
     json_success_mock_send(&dir, &["batch", "resume"]);
 
     let ledger = ledger_path(&dir);
@@ -400,7 +400,7 @@ fn qa14_sequence_gap_preserves_local_status_as_unknown_without_mutating_lifecycl
     snapshot_ledger(&ledger, &snapshot);
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["beta"])).unwrap();
     json_success(&dir, &["index", "--yes"]);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
     json_success_mock_send(&dir, &["batch", "resume"]);
     restore_ledger(&ledger, &snapshot);
     let checkpoint_path = ledger.with_file_name("cost-ledger.sqlite.checkpoint.json");

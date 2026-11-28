@@ -1,11 +1,5 @@
-//! Non-secret runtime execution identities for external-send grants.
-//!
-//! This module is deliberately a description of the production transport that
-//! the built-in clients will use.  It neither reads a credential value nor
-//! sends a probe.  Callers persist this identity with a grant and re-create it
-//! immediately before send. Local identity lookup reads only lifecycle metadata;
-//! the selected HTTPS boundary validates CA bytes and retains the lifecycle lock.
-//! A changed declaration, endpoint, or trust generation cannot inherit an earlier approval.
+//! Non-secret recipient identities derived from device adapter configuration.
+//! Destinations, credential references, and managed HTTPS trust identify secret recipients.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,18 +11,14 @@ const MISTRAL_OCR_AND_BATCH_DESTINATIONS: &str = "https://api.mistral.ai/v1/batc
 const GEMINI_API_ORIGIN: &str = "https://generativelanguage.googleapis.com";
 const ONLINE_TRANSPORT_BINDING: &str = "web-pki:https-only:no-proxy:no-redirect";
 
-/// App-supplied output-profile identity to bind to the current runtime.
-///
-/// `tool_profile_hash` is intentionally supplied by the app: it identifies
-/// reusable output, while this module identifies the execution authority.
+/// The selected runtime role and adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeExecutionIdentityRequest<'a> {
     pub role: &'a str,
     pub tool_id: &'a str,
-    pub tool_profile_hash: &'a str,
 }
 
-/// Stable, non-secret identity used by device grant approval and send-time
+/// Stable, non-secret identity used for secret confirmation and send-time
 /// matching.  Credential references never contain credential material; local
 /// trust binds the read-only managed CA lifecycle identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +26,6 @@ pub struct RuntimeExecutionIdentityRequest<'a> {
 pub struct RuntimeExecutionIdentity {
     pub role: String,
     pub tool_id: String,
-    pub tool_profile_hash: String,
     pub execution_mode: String,
     /// Pipe-delimited, lexically sorted production request destinations.
     /// Each entry is a route that can receive user content; polling and
@@ -56,9 +45,6 @@ pub fn runtime_execution_identity(
     settings: &AdapterRuntimeSettings,
     request: RuntimeExecutionIdentityRequest<'_>,
 ) -> Result<RuntimeExecutionIdentity> {
-    if request.tool_profile_hash.is_empty() {
-        return Err(schema("tool_profile_hash must not be empty"));
-    }
     settings.role_credentials_ready(request.role)?;
     let declared = settings.declared_adapter(request.role);
     if let Some(declared) = declared.as_ref() {
@@ -149,7 +135,6 @@ fn online_identity(
     Ok(RuntimeExecutionIdentity {
         role: request.role.to_owned(),
         tool_id: tool_id.to_owned(),
-        tool_profile_hash: request.tool_profile_hash.to_owned(),
         execution_mode: "online_api".to_owned(),
         canonical_destination: canonical_destination.to_owned(),
         credential_binding,
@@ -172,14 +157,13 @@ fn local_identity(
     Ok(RuntimeExecutionIdentity {
         role: request.role.to_owned(),
         tool_id: tool_id.to_owned(),
-        tool_profile_hash: request.tool_profile_hash.to_owned(),
         execution_mode: "offline_api".to_owned(),
         canonical_destination: destination,
         credential_binding: "none".to_owned(),
         // Identity lookup reads only non-secret lifecycle metadata. Actual
-        // endpoint construction validates CA bytes and retains its lock. The grant binds the managed
+        // endpoint construction validates CA bytes and retains its lock. Secret confirmation binds the managed
         // lifecycle generation, preventing an A→B→A CA sequence from
-        // reviving a grant minted for the original A generation.
+        // reviving a confirmation recorded for the original A generation.
         trust_binding: settings.local_peer_trust_binding_for_url(url)?,
     })
 }
@@ -267,12 +251,10 @@ mod tests {
             RuntimeExecutionIdentityRequest {
                 role: "embedding",
                 tool_id: "gemini_embedding_2",
-                tool_profile_hash: "sha256:builtin-profile",
             },
         )
         .unwrap();
         assert_eq!(identity.credential_binding, "unconfigured");
-        assert_eq!(identity.tool_profile_hash, "sha256:builtin-profile");
         assert!(
             identity
                 .canonical_destination
@@ -295,7 +277,6 @@ mod tests {
                     RuntimeExecutionIdentityRequest {
                         role: "markdown",
                         tool_id: "mistral_ocr_markdownize",
-                        tool_profile_hash: "sha256:profile",
                     },
                 )
                 .unwrap();
@@ -325,7 +306,6 @@ mod tests {
                 RuntimeExecutionIdentityRequest {
                     role: "embedding",
                     tool_id: "gemini_embedding_2",
-                    tool_profile_hash: "sha256:profile",
                 },
             )
             .unwrap();
@@ -360,7 +340,6 @@ mod tests {
                         RuntimeExecutionIdentityRequest {
                             role: "markdown",
                             tool_id: "paddleocr_vl_local",
-                            tool_profile_hash: "sha256:profile",
                         }
                     )
                     .is_err()
@@ -379,7 +358,6 @@ mod tests {
                 RuntimeExecutionIdentityRequest {
                     role: "embedding",
                     tool_id: "gemini_embedding_2",
-                    tool_profile_hash: "sha256:profile",
                 },
             )
             .unwrap();
@@ -395,7 +373,6 @@ mod tests {
             RuntimeExecutionIdentityRequest {
                 role: "markdown",
                 tool_id: "mistral_ocr_markdownize",
-                tool_profile_hash: "sha256:profile",
             },
         )
         .unwrap();
@@ -412,7 +389,6 @@ mod tests {
                     RuntimeExecutionIdentityRequest {
                         role: "markdown",
                         tool_id: "mistral_ocr_markdownize",
-                        tool_profile_hash: "sha256:profile",
                     },
                 )
                 .unwrap();
@@ -420,46 +396,6 @@ mod tests {
                 assert_eq!(configured.credential_binding, "env:MISTRAL_API_KEY");
             },
         );
-    }
-
-    #[test]
-    fn empty_profile_identity_is_rejected_before_authority_is_created() {
-        let settings = &AdapterRuntimeSettings::default();
-        assert!(
-            runtime_execution_identity(
-                settings,
-                RuntimeExecutionIdentityRequest {
-                    role: "markdown",
-                    tool_id: "mistral_ocr_markdownize",
-                    tool_profile_hash: "",
-                }
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn profile_change_produces_a_distinct_send_authority_identity() {
-        let settings = &AdapterRuntimeSettings::default();
-        let first = runtime_execution_identity(
-            settings,
-            RuntimeExecutionIdentityRequest {
-                role: "markdown",
-                tool_id: "mistral_ocr_markdownize",
-                tool_profile_hash: "sha256:first",
-            },
-        )
-        .unwrap();
-        let second = runtime_execution_identity(
-            settings,
-            RuntimeExecutionIdentityRequest {
-                role: "markdown",
-                tool_id: "mistral_ocr_markdownize",
-                tool_profile_hash: "sha256:second",
-            },
-        )
-        .unwrap();
-        assert_ne!(first, second);
     }
 
     #[cfg(unix)]
@@ -500,7 +436,6 @@ mod tests {
                 RuntimeExecutionIdentityRequest {
                     role: "embedding",
                     tool_id: GENERIC_LOCAL_EMBEDDING_TOOL_ID,
-                    tool_profile_hash: "sha256:local-profile",
                 },
             )
             .unwrap();
@@ -526,7 +461,6 @@ mod tests {
                 RuntimeExecutionIdentityRequest {
                     role: "embedding",
                     tool_id: GENERIC_LOCAL_EMBEDDING_TOOL_ID,
-                    tool_profile_hash: "sha256:local-http-profile",
                 },
             )
             .expect("unauthenticated local HTTP identity has no CA prerequisite");

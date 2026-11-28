@@ -82,7 +82,6 @@ fn index(online: bool) -> CommandRequest {
         max_total_bytes: None,
         preview: false,
         yes: true,
-        online,
         offline: !online,
         realtime: online,
         batch: false,
@@ -453,15 +452,7 @@ fn selected_adapter_profile_and_credential_stay_strict() {
     let error = crate::execute(
         &context(root.path()),
         CommandRequest::Adapter(crate::commands::AdapterArgs {
-            command: Some(crate::commands::AdapterCommand::Approve(
-                crate::commands::ApproveArgs {
-                    target: crate::commands::AdapterTarget::Tool("gemini_embedding_2".into()),
-                    preview: false,
-                    yes: true,
-                    resume: None,
-                    send_secrets: false,
-                },
-            )),
+            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
         }),
     )
     .unwrap_err();
@@ -522,15 +513,7 @@ fn unknown_budget_never_authorizes_paid_query_dispatch() {
         crate::execute(
             &ctx,
             CommandRequest::Adapter(crate::commands::AdapterArgs {
-                command: Some(crate::commands::AdapterCommand::Approve(
-                    crate::commands::ApproveArgs {
-                        target: crate::commands::AdapterTarget::Tool("gemini_embedding_2".into()),
-                        preview: false,
-                        yes: true,
-                        resume: None,
-                        send_secrets: false,
-                    },
-                )),
+                command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
             }),
         )
         .unwrap();
@@ -540,7 +523,6 @@ fn unknown_budget_never_authorizes_paid_query_dispatch() {
         // vectors alone would fail compatibility before testing admission.
         let mut args = super::search_request(Some(SearchMode::Vector));
         args.query = Some(format!("paid query positive control {unavailable}"));
-        args.online = true;
         crate::execute(&ctx, CommandRequest::Search(args)).unwrap();
         assert!(
             trace.is_file(),
@@ -552,13 +534,7 @@ fn unknown_budget_never_authorizes_paid_query_dispatch() {
                 crate::execute(
                     &ctx,
                     CommandRequest::Adapter(crate::commands::AdapterArgs {
-                        command: Some(crate::commands::AdapterCommand::Revoke(
-                            crate::commands::RevokeArgs {
-                                target: crate::commands::AdapterTarget::Tool(
-                                    "gemini_embedding_2".into(),
-                                ),
-                            },
-                        )),
+                        command: Some(crate::commands::AdapterCommand::ExternalSend(false)),
                     }),
                 )
                 .unwrap();
@@ -594,7 +570,6 @@ fn unknown_budget_never_authorizes_paid_query_dispatch() {
         let before = billing_tree(device.path());
         let mut args = super::search_request(Some(SearchMode::Vector));
         args.query = Some(format!("paid query must not send {unavailable}"));
-        args.online = true;
         match crate::execute(&ctx, CommandRequest::Search(args)) {
             Err(error) if unavailable == "absent" => {
                 assert_eq!(
@@ -672,15 +647,7 @@ fn online_embedding_ignores_unused_markdown_and_trust() {
     crate::execute(
         &ctx,
         CommandRequest::Adapter(crate::commands::AdapterArgs {
-            command: Some(crate::commands::AdapterCommand::Approve(
-                crate::commands::ApproveArgs {
-                    target: crate::commands::AdapterTarget::Tool("gemini_embedding_2".into()),
-                    preview: false,
-                    yes: true,
-                    resume: None,
-                    send_secrets: false,
-                },
-            )),
+            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
         }),
     )
     .unwrap();
@@ -708,17 +675,7 @@ fn online_embedding_ignores_unused_markdown_and_trust() {
             crate::execute(
                 &ctx,
                 CommandRequest::Adapter(crate::commands::AdapterArgs {
-                    command: Some(crate::commands::AdapterCommand::Approve(
-                        crate::commands::ApproveArgs {
-                            target: crate::commands::AdapterTarget::Tool(
-                                "gemini_embedding_2".into(),
-                            ),
-                            preview: false,
-                            yes: true,
-                            resume: None,
-                            send_secrets: false,
-                        },
-                    )),
+                    command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
                 }),
             )
             .expect("unavailable unused Markdown transport blocked selected Gemini approval");
@@ -729,7 +686,6 @@ fn online_embedding_ignores_unused_markdown_and_trust() {
         }
         let mut args = super::search_request(Some(SearchMode::Vector));
         args.query = Some(format!("selected paid embedding ignores {unused}"));
-        args.online = true;
         crate::execute(&ctx, CommandRequest::Search(args))
             .unwrap_or_else(|error| panic!("unused {unused} blocked selected embedding: {error}"));
         assert!(
@@ -787,7 +743,7 @@ fn configured_https_ca_failure_does_not_block_no_work_index_or_text() {
         max_total_bytes: None,
         preview: false,
         yes: true,
-        online: false,
+
         offline: false,
         realtime: false,
         batch: false,
@@ -811,15 +767,7 @@ fn configured_https_ca_failure_does_not_block_no_work_index_or_text() {
     let error = crate::execute(
         &context(root.path()),
         CommandRequest::Adapter(crate::commands::AdapterArgs {
-            command: Some(crate::commands::AdapterCommand::Approve(
-                crate::commands::ApproveArgs {
-                    target: crate::commands::AdapterTarget::Tool("paddleocr_vl_local".into()),
-                    preview: false,
-                    yes: true,
-                    resume: None,
-                    send_secrets: false,
-                },
-            )),
+            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
         }),
     )
     .unwrap_err();
@@ -1127,15 +1075,7 @@ fn configured_https_embedding_metadata_does_not_acquire_unused_ca() {
     crate::execute(
         &context(root.path()),
         CommandRequest::Adapter(crate::commands::AdapterArgs {
-            command: Some(crate::commands::AdapterCommand::Approve(
-                crate::commands::ApproveArgs {
-                    target: crate::commands::AdapterTarget::Tool("local_embedding".into()),
-                    preview: false,
-                    yes: true,
-                    resume: None,
-                    send_secrets: false,
-                },
-            )),
+            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
         }),
     )
     .unwrap();
@@ -1158,7 +1098,7 @@ fn configured_https_embedding_metadata_does_not_acquire_unused_ca() {
         max_total_bytes: None,
         preview: false,
         yes: true,
-        online: false,
+
         offline: false,
         realtime: false,
         batch: false,
@@ -1192,7 +1132,7 @@ fn configured_https_embedding_metadata_does_not_acquire_unused_ca() {
         max_total_bytes: None,
         preview: false,
         yes: true,
-        online: false,
+
         offline: false,
         realtime: false,
         batch: false,
@@ -1248,7 +1188,7 @@ fn default_local_index_keeps_baseline_and_native_work_with_unavailable_markdown(
             max_total_bytes: None,
             preview: false,
             yes: true,
-            online: false,
+
             offline: false,
             realtime: false,
             batch: false,
@@ -1461,22 +1401,13 @@ fn invalid_consumed_budget_never_dispatches_authorized_paid_query() {
     crate::execute(
         &ctx,
         CommandRequest::Adapter(crate::commands::AdapterArgs {
-            command: Some(crate::commands::AdapterCommand::Approve(
-                crate::commands::ApproveArgs {
-                    target: crate::commands::AdapterTarget::Tool("gemini_embedding_2".into()),
-                    preview: false,
-                    yes: true,
-                    resume: None,
-                    send_secrets: false,
-                },
-            )),
+            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
         }),
     )
     .unwrap();
     crate::execute(&ctx, index(true)).unwrap();
     let mut positive = super::search_request(Some(SearchMode::Vector));
     positive.query = Some("valid budget paid query positive control".into());
-    positive.online = true;
     crate::execute(&ctx, CommandRequest::Search(positive)).unwrap();
     assert!(
         trace.is_file(),
@@ -1508,7 +1439,6 @@ fn invalid_consumed_budget_never_dispatches_authorized_paid_query() {
         let before = billing_tree(device.path());
         let mut query = super::search_request(Some(SearchMode::Vector));
         query.query = Some(format!("invalid selected cost policy fresh query {case}"));
-        query.online = true;
         let error = crate::execute(&ctx, CommandRequest::Search(query)).unwrap_err();
         assert_eq!(
             error.error_code(),
@@ -1545,7 +1475,7 @@ fn st04_index_and_manual_snapshot_honor_invocation_budget_before_raw_publication
             max_total_bytes: None,
             preview: false,
             yes: true,
-            online: false,
+
             offline: true,
             realtime: false,
             batch: false,

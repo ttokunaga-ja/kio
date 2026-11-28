@@ -591,10 +591,10 @@ CAS から `embeddings` への再構築は、正本履歴・chunk 本文・現�
 保存済み context の存在と、現行 policy に基づく送信・検索利用の許可は区別する。古い SQLite から object を
 backfill する fallback は持たない。
 再構築・検索公開の承認要否は descriptor の実際の外部作用で決める。
-EG2 はネットワーク送信を行わず network grant/secret-send grant を要求しないが、local access と
+EG2 はネットワーク送信を行わず 外部送信許可や秘密送信確認 を要求しないが、local access と
 stored-secret policy は維持する。HTTP の local endpoint の承認と secrets hold は [07 §3.1](07-adapter-spec.md#31-ローカル窓の送信境界) に従う。
 HTTP の承認照合は、保存済み tool-lock の recipient/profile と明示した embedding role の現行設定を用い、
-tool ID から role を推測しない。必要な grant がある場合は destination/credential/trust の完全一致を要求し、
+送信は端末の状態と実際の宛先に従い、秘密候補には対象 scope・受信者の確認を要求し、
 設定の欠落・不一致を承認済みとしない。通常文書の保存済み vector は Adapter 不在でも再送信せず復元できる。
 
 `chunk_vec` は chunk ごとに一つの検索 vector を持つ。その選択は送信・応答順序に依存させない。
@@ -737,8 +737,8 @@ local に remote job ID/poll を作らない。EG2 の入力窓はモデルの�
 CAS 全走査で未参照画像を投入せず、public alias が secret owner の制限を迂回しない。
 transport/model によって対象集合を変えず、capability/policy の除外を理由付き状態で表す。
 
-current policy と retained ownership は全実行に適用する。network grant、secret-send grant、paid 権限は
-descriptor の実際の外部作用に対してだけ要求する。EG2 は外部送信 grant/CA/secret-send を要求しないが、
+current policy と retained ownership は全実行に適用する。外部送信許可、秘密送信確認、課金権限は
+descriptor の実際の外部作用に対してだけ要求する。EG2 は外部送信許可・CA・秘密送信確認 を要求しないが、
 ローカルアクセス・保管秘密の policy を守る。取得確認は内容送信同意とは別である。
 [03-data-model.md §11](03-data-model.md) の external_send と policy を dispatch 直前にも再確認する。
 予約後の未送信画像が除外になれば 0 精算し Skipped とする。remote submit 済みなら回収・精算を続け、
@@ -1190,7 +1190,7 @@ CREATE TABLE ledger_metadata (
 - `kio batch resume --override-budget` は明示的な別操作で、当月の device cap / folder cap の両方を無視して再開する。override は markdownize / embedding **両 Adapter の budget 判定に対称に**効く。`--recheck-budget` も `--override-budget` も指定しない `kio batch resume` は budget 超過 pause タスクを markdownize / embedding いずれも据え置き (sticky)、他要因の pause のみ再開する
 - 無料ローカル実行は本節冒頭の local execution state に記録する (= cap に効かない)。
 
-**resume / retry / reindex が駆動する enrichment**: `kio batch resume` / `kio batch retry` は online markdownize タスクに加え、**embedding enrichment パスも駆動する** (embedding タスクは現行世代の live chunk 集合から DB 駆動で再検出される。承認要否は descriptor の外部作用に従い、HTTP embedding は自身の承認行を見る、[07-adapter-spec.md §3](07-adapter-spec.md))。同様に `kio reindex --regenerate` / `kio repair rebuild-db` は rebuild 後に enrichment を実行し、新世代 chunk の embedding を追随させる (§4.6)。`--offline` では外部ネットワーク dispatch を伴う embedding だけを enqueue のみとし `index_status` ([05-runtime.md §1.7](05-runtime.md)) に pending として可視化する。準備済み EG2 と承認済み loopback は §5.4 と current policy を満たせば `--offline` でも実行する。retry の失敗タスクは backoff / retry 予算 (§5.3) を尊重し、`next_retry_at` 未来または非 retryable の embedding タスクを持つ chunk は enrichment 対象から除外する。**`kio batch resume` / `retry` / `kio reindex --regenerate` が online 成果 (normalized / chunk) を finalize したときも、必要な snapshot と tagged publication event を同じ publication protocol で確定する**。chunk が検索対象になるのは、その event が introduction commit の tree config と exact normalized unit を認証した後だけである ([05-runtime.md §1.6](05-runtime.md))
+**resume / retry / reindex が駆動する enrichment**: `kio batch resume` / `kio batch retry` は online markdownize タスクに加え、**embedding enrichment パスも駆動する** (embedding タスクは現行世代の live chunk 集合から DB 駆動で再検出される。通信の可否は選択した Adapter と端末の状態に従う。[07-adapter-spec.md §3](07-adapter-spec.md))。同様に `kio reindex --regenerate` / `kio repair rebuild-db` は rebuild 後に enrichment を実行し、新世代 chunk の embedding を追随させる (§4.6)。`--offline` では外部ネットワーク dispatch を伴う embedding だけを enqueue のみとし `index_status` ([05-runtime.md §1.7](05-runtime.md)) に pending として可視化する。準備済み EG2 は §5.4 と current policy を満たせば `--offline` でも実行する。retry の失敗タスクは backoff / retry 予算 (§5.3) を尊重し、`next_retry_at` 未来または非 retryable の embedding タスクを持つ chunk は enrichment 対象から除外する。**`kio batch resume` / `retry` / `kio reindex --regenerate` が online 成果 (normalized / chunk) を finalize したときも、必要な snapshot と tagged publication event を同じ publication protocol で確定する**。chunk が検索対象になるのは、その event が introduction commit の tree config と exact normalized unit を認証した後だけである ([05-runtime.md §1.6](05-runtime.md))
 
 ## 5.5 冪等性
 
@@ -1400,7 +1400,7 @@ resume/retry が同一行へ別 token を書くと、先行 job が無記録 in-
 intent_token 非 NULL の終端行 (= 残骸掃除未完) を三値で照合する。**`request_kind='sync'` の行は
 job / upload 照合の対象外** — §5.4 の crash 回収で終端化する。以下は batch 行の規則。回復の照会・
 出力取得・upload 掃除は既存 request に対する受信・掃除であり**新規送信に当たらない — network
-opt-in / `--online` なしで実行できる** ([07-adapter-spec.md §3](07-adapter-spec.md))):
+端末の外部送信が OFF でも実行できる** ([07-adapter-spec.md §3](07-adapter-spec.md))):
 
 - **found** (job 取得/一覧で intent_token 一致): 追跡を続行し相 3 へ。batch_job_id 未記録なら発見値を
   行へ書く (自己記述化 — 以後この行は token 照合の対象から外れる)

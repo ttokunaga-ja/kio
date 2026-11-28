@@ -52,11 +52,7 @@ fn json_success(dir: &TempDir, args: &[&str], online_mock: Option<&str>) -> Valu
 fn init(dir: &TempDir) {
     json_success(dir, &["init"], None);
     json_success(dir, &["ledger", "init"], None);
-    json_success(
-        dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        Some("mock"),
-    );
+    json_success(dir, &["adapter", "external-send", "on"], Some("mock"));
 }
 
 fn head(dir: &TempDir) -> String {
@@ -423,11 +419,7 @@ fn ct4_promotion_respects_bbox_disabled_profile_identity() {
     fs::write(config_path, config).unwrap();
     // A grant binds the immutable processing profile, including bbox policy.
     // Profile drift must be explicitly re-approved before the mock OCR send.
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        Some("mock"),
-    );
+    json_success(&dir, &["adapter", "external-send", "on"], Some("mock"));
     fs::write(
         dir.path().join("no-bbox.pdf"),
         fake_pdf(&["promotion without bbox"]),
@@ -464,11 +456,7 @@ fn ct4_idempotent_mixed_profile_resume_uses_current_bbox_policy() {
     let mut config = fs::read_to_string(&config_path).unwrap();
     config.push_str("\n[markdownize]\nbbox_annotation = false\n");
     fs::write(&config_path, config).unwrap();
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        Some("mock"),
-    );
+    json_success(&dir, &["adapter", "external-send", "on"], Some("mock"));
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["bbox false second"])).unwrap();
     json_success(&dir, &["index", "--yes"], None);
 
@@ -495,11 +483,7 @@ fn ct4_idempotent_mixed_profile_resume_uses_current_bbox_policy() {
         .unwrap()
         .replace("bbox_annotation = false", "bbox_annotation = true");
     fs::write(&config_path, config).unwrap();
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        Some("mock"),
-    );
+    json_success(&dir, &["adapter", "external-send", "on"], Some("mock"));
 
     // The false-policy replacement was explicitly terminalized above. Restoring
     // the current policy must not revive a terminal task or manufacture a new

@@ -30,7 +30,7 @@ use crate::{
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
-const BATCH_RESUME_ARGS: &[&str] = &["--json", "batch", "resume", "--online"];
+const BATCH_RESUME_ARGS: &[&str] = &["--json", "batch", "resume"];
 const MAX_CHILD_OUTPUT: usize = 256 * 1024;
 const MAX_DIAGNOSTIC_BYTES: usize = 512;
 const FIXTURE_MAX_BYTES: u64 = 64 * 1024;
@@ -318,14 +318,8 @@ fn run_mistral(
         &options.binary,
         root,
         scope,
-        "adapter-approve",
-        &[
-            "--json",
-            "adapter",
-            "approve",
-            "mistral_ocr_markdownize",
-            "--yes",
-        ],
+        "external-send-on",
+        &["--json", "adapter", "external-send", "on"],
         Provider::Mistral,
         key,
     )?;
@@ -334,7 +328,7 @@ fn run_mistral(
         root,
         scope,
         "index-realtime",
-        &["--json", "index", "--online", "--realtime"],
+        &["--json", "index", "--realtime"],
         Provider::Mistral,
         key,
     )?;
@@ -344,7 +338,7 @@ fn run_mistral(
         root,
         scope,
         "index-batch",
-        &["--json", "index", "--online", "--batch"],
+        &["--json", "index", "--batch"],
         Provider::Mistral,
         key,
     )?;
@@ -371,14 +365,8 @@ fn run_gemini(
         &options.binary,
         root,
         scope,
-        "adapter-approve",
-        &[
-            "--json",
-            "adapter",
-            "approve",
-            "gemini_embedding_2",
-            "--yes",
-        ],
+        "external-send-on",
+        &["--json", "adapter", "external-send", "on"],
         Provider::Gemini,
         key,
     )?;
@@ -387,7 +375,7 @@ fn run_gemini(
         root,
         scope,
         "index-realtime",
-        &["--json", "index", "--online", "--realtime"],
+        &["--json", "index", "--realtime"],
         Provider::Gemini,
         key,
     )?;
@@ -424,7 +412,7 @@ fn run_gemini(
         root,
         scope,
         "index-batch",
-        &["--json", "index", "--online", "--batch"],
+        &["--json", "index", "--batch"],
         Provider::Gemini,
         key,
     )?;
@@ -919,7 +907,7 @@ mod child_tests {
             &root,
             super::ChildCommand {
                 stage: "index-batch",
-                args: &["--json", "index", "--online", "--batch"],
+                args: &["--json", "index", "--batch"],
                 timeout: super::COMMAND_TIMEOUT,
             },
             Provider::Mistral,

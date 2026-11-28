@@ -512,26 +512,6 @@ fn pc3_warnings_field_is_always_an_array_empty_by_default() {
     );
 }
 
-/// PC5: `--online` and `--offline` are mutually exclusive usage errors when
-/// combined, and both are recognized flags (not rejected as unknown).
-#[test]
-fn pc5_online_and_offline_are_mutually_exclusive() {
-    let dir = indexed_scope();
-    let (code, err) = run(
-        &dir,
-        &[
-            "search",
-            "tokentestterm",
-            "--online",
-            "--offline",
-            "--scope",
-            ".",
-        ],
-    );
-    assert_eq!(code, 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-USAGE-001");
-}
-
 /// PC6: auto's cheap precheck can see a usable, approved online embedding
 /// adapter, but a real `kio adapter revoke --all` that wins the final
 /// pre-attempt gate must resolve the same request to text *before* opening or
@@ -551,7 +531,7 @@ fn pc6_auto_final_revoke_before_attempt_falls_back_to_text_without_ledger_mutati
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -578,7 +558,7 @@ fn pc6_auto_final_revoke_before_attempt_falls_back_to_text_without_ledger_mutati
     #[cfg(target_os = "macos")]
     assert_search_child_process_tree(&child);
 
-    let revoke = private_kio_process(&dir, &["adapter", "revoke", "--all"])
+    let revoke = private_kio_process(&dir, &["adapter", "external-send", "off"])
         .arg("--json")
         .output()
         .unwrap();
@@ -638,7 +618,7 @@ fn pc6_missing_checkpoint_refuses_before_authorized_attempt() {
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -698,7 +678,7 @@ fn search_hybrid_unsafe_ledger_preflight_precedes_writable_claim_and_send() {
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -781,7 +761,7 @@ fn search_query_syntax_validation_precedes_unsafe_ledger_preflight() {
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -837,7 +817,7 @@ fn search_response_budget_status_reuses_preflight_snapshot_after_folder_cap_writ
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -847,13 +827,6 @@ fn search_response_budget_status_reuses_preflight_snapshot_after_folder_cap_writ
         .success();
     assert_no_budget_paused_task(&dir);
     write_budget_caps(&dir, 10.0, 1.0);
-    let folder_config: toml::Value =
-        toml::from_str(&fs::read_to_string(dir.path().join(".kio/config.toml")).unwrap()).unwrap();
-    assert_eq!(
-        folder_config["adapter"]["policy"]["allow_network"].as_bool(),
-        Some(true),
-        "the race fixture must retain index --approve's online consent gate"
-    );
     let baseline = private_kio_process(
         &dir,
         &[
@@ -1458,7 +1431,7 @@ fn r23_01_cursor_replay_never_re_embeds_the_query() {
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -1596,7 +1569,7 @@ fn r23_01_fresh_vector_page_one_retains_allowed_ledger_open_semantics() {
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -1790,7 +1763,7 @@ fn r23_01_cursor_replay_with_evicted_cache_fails_closed_not_re_embed() {
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();
@@ -2895,18 +2868,8 @@ fn pc52_explicit_vector_excludes_only_the_incompatible_scope() {
     run_embed(&a, &data_home, "mock", &["init"]);
     run_embed(&b, &data_home, "mock", &["init"]);
     run_embed(&a, &data_home, "mock", &["ledger", "init"]);
-    run_embed(
-        &a,
-        &data_home,
-        "mock",
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
-    run_embed(
-        &b,
-        &data_home,
-        "mock",
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
+    run_embed(&a, &data_home, "mock", &["adapter", "external-send", "on"]);
+    run_embed(&b, &data_home, "mock", &["adapter", "external-send", "on"]);
     run_embed(&a, &data_home, "mock", &["index"]);
     run_embed(&b, &data_home, "mock", &["index"]);
     // A foreign/stale vector profile is derived index state. Do not attempt to

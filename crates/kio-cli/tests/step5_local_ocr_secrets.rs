@@ -1,18 +1,3 @@
-//! The 2026-08-02 ruling: the Tier A secrets hold applies to an `offline_api`
-//! markdownize adapter too, and the consent it records must name the adapter
-//! that will actually see the file.
-//!
-//! 07 §3 (2) exempts `offline_api` from `approvals[]` and `allow_network`
-//! because those gate *transmission off the machine*. The secrets hold asks a
-//! different question — may this credential be handed to this tool — and a
-//! local model server is a separate process that can log what it is given.
-//!
-//! The failure this pins down is quiet rather than loud. Before the split, the
-//! `--send-secrets` consent was keyed off the *online* markdownize id
-//! unconditionally, so approving a local pipeline wrote an audit row naming
-//! Mistral: a durable record asserting the user consented to send a credential
-//! to a cloud API that never received it.
-
 mod support;
 
 use support::canonical_tempdir;
@@ -55,36 +40,13 @@ fn run(dir: &TempDir, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
     let mut full = vec!["--json"];
     full.extend_from_slice(args);
     let output = kio(dir, &full, env).output().unwrap();
-    (
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-    )
-}
-
-/// Every current device-private `send_secrets` grant this run wrote, as tool
-/// ids. The old append-only `consents.jsonl` ledger is no longer the authority.
-fn secrets_consent_tool_ids(dir: &TempDir) -> Vec<String> {
-    let path = dir
-        .path()
-        .join(".test-data")
-        .join("kio")
-        .join("grants")
-        .join("grants.json");
-    if !path.exists() {
-        return Vec::new();
-    }
-    serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["grants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["binding"]["operation"].as_str() == Some("send_secrets"))
-        .filter_map(|row| {
-            row["binding"]
-                .get("tool_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .collect()
+    let success = output.status.success();
+    let body = if success {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
+    (success, String::from_utf8_lossy(body).into_owned())
 }
 
 fn configure_local_ocr(dir: &TempDir, env: &[(&str, &str)]) {
@@ -150,115 +112,20 @@ fn markdown_task(dir: &TempDir) -> Value {
         .expect("secret OCR fixture must create a markdownize task")
 }
 
-/// With a local OCR pipeline declared, `--send-secrets` must record consent
-/// against the local adapter — not against the cloud OCR that is not running.
 #[test]
-fn the_secrets_consent_names_the_adapter_that_will_see_the_file() {
-    let dir = fixture();
-    // The configured embedding adapter has no send-secrets grant. Its missing
-    // permission must not hold an OCR send that is authorized for the actual
-    // local OCR peer.
-    let local = [
-        ("KIO_TEST_LOCAL_OCR", "mock"),
-        ("KIO_TEST_GEMINI_EMBED", "mock"),
-    ];
-    configure_local_ocr(&dir, &local);
-    let (ok, out) = run(&dir, &["init"], &local);
-    assert!(ok, "{out}");
-    let (ok, out) = run(
-        &dir,
-        &[
-            "adapter",
-            "approve",
-            "paddleocr_vl_local",
-            "--yes",
-            "--send-secrets",
-        ],
-        &local,
-    );
-    assert!(ok, "{out}");
-    let (ok, out) = run(&dir, &["index"], &local);
-    assert!(ok, "{out}");
-    let task = markdown_task(&dir);
-    assert_eq!(task["status"], "done", "{task}");
-    assert_eq!(task["fallback_reason"], "local_adapter_done", "{task}");
-
-    let recorded = secrets_consent_tool_ids(&dir);
-    assert!(
-        !recorded.is_empty(),
-        "--send-secrets must record a consent row: {recorded:?}"
-    );
-    assert!(
-        recorded.iter().all(|id| id != "mistral_ocr_markdownize"),
-        "a local pipeline must not have its secrets consent recorded against \
-         the cloud OCR adapter: {recorded:?}"
-    );
-    assert!(
-        recorded.iter().any(|id| id == "paddleocr_vl_local"),
-        "the local pipeline must be named in the consent it needs: {recorded:?}"
-    );
-}
-
-#[test]
-fn mistral_secret_consent_does_not_authorize_the_local_ocr_peer() {
+fn external_send_on_keeps_local_ocr_secret_candidates_held() {
     let dir = fixture();
     let local = [("KIO_TEST_LOCAL_OCR", "mock")];
-    // Establish an otherwise valid Mistral grant before switching the active
-    // OCR target. The old all-configured predicate treated it as sufficient.
-    let (ok, out) = run(&dir, &["init"], &[]);
-    assert!(ok, "{out}");
-    let (ok, out) = run(
-        &dir,
-        &[
-            "adapter",
-            "approve",
-            "mistral_ocr_markdownize",
-            "--yes",
-            "--send-secrets",
-        ],
-        &[],
-    );
-    assert!(ok, "{out}");
     configure_local_ocr(&dir, &local);
-    let (ok, out) = run(&dir, &["init"], &local);
-    assert!(ok, "{out}");
-
-    let (ok, out) = run(&dir, &["index"], &local);
-    assert!(ok, "{out}");
+    for args in [
+        &["init"][..],
+        &["adapter", "external-send", "on"],
+        &["index"],
+    ] {
+        let (ok, out) = run(&dir, args, &local);
+        assert!(ok, "{out}");
+    }
     let task = markdown_task(&dir);
     assert_eq!(task["status"], "paused", "{task}");
     assert_eq!(task["fallback_reason"], "secrets_tier_b_hold", "{task}");
-}
-
-/// Without a local pipeline, nothing changes: the consent still names the
-/// online OCR adapter, exactly as it did before the split.
-#[test]
-fn the_online_route_records_its_consent_unchanged() {
-    let dir = fixture();
-    let (ok, out) = run(&dir, &["init"], &[]);
-    assert!(ok, "{out}");
-    let (ok, out) = run(
-        &dir,
-        &[
-            "adapter",
-            "approve",
-            "mistral_ocr_markdownize",
-            "--yes",
-            "--send-secrets",
-        ],
-        &[],
-    );
-    assert!(ok, "{out}");
-    let (ok, out) = run(&dir, &["index", "--offline"], &[]);
-    assert!(ok, "{out}");
-
-    let recorded = secrets_consent_tool_ids(&dir);
-    assert!(
-        recorded.iter().any(|id| id == "mistral_ocr_markdownize"),
-        "the pre-existing online consent must be untouched: {recorded:?}"
-    );
-    assert!(
-        recorded.iter().all(|id| id != "paddleocr_vl_local"),
-        "an undeclared local pipeline must not appear in any consent: {recorded:?}"
-    );
 }

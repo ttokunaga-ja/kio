@@ -35,11 +35,13 @@ fn main() {
         Err(error) => exit_from_clap_error(error),
     };
     let json_mode = cli.json;
-    let read_only_model_status = matches!(
+    let read_only_status = matches!(
         &cli.command,
         args::Command::Model {
             command: args::ModelCommand::Status
-        }
+        } | args::Command::Adapter(args::AdapterArgs {
+            command: Some(args::AdapterCommand::Status)
+        })
     );
     let working_directory = match std::env::current_dir() {
         Ok(path) => path,
@@ -76,6 +78,9 @@ fn main() {
                     write_output_json(|writer| serde_json::to_writer(writer, &report))?;
                 } else {
                     println!("{}", terminal_safe_text(&report.status, false));
+                    if let Some(reason) = report.external_send_hold_reason {
+                        eprintln!("external send: {reason}");
+                    }
                     if let Some(reason) = report.embedding_unavailable_reason {
                         eprintln!("embedding: {reason}");
                     }
@@ -145,7 +150,7 @@ fn main() {
             code
         }
         Err(error) => {
-            if !read_only_model_status {
+            if !read_only_status {
                 let _ = kio_core::scope::append_error_log(&error);
             }
             print_error(&error, json_mode);
