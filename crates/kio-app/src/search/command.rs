@@ -10,7 +10,6 @@ use crate::invocation::Invocation;
 use crate::ledger_access::ledger_db_path;
 use crate::ledger_access::observe_budget;
 use crate::multi_scope;
-use crate::object_persistence::adapter_to_kio;
 use crate::object_persistence::pipeline_to_kio;
 use crate::object_persistence::search_to_kio;
 use crate::response::CommandResponse;
@@ -468,36 +467,14 @@ fn run_search_inner(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    // Mode resolution (05 §1.1). O2: the query embedding is SENT to the online
-    // embedding endpoint, so it must not be computed until the resolved mode
-    // actually uses vectors AND the scope's embedding opt-in (07 §3) is granted.
-    // Judge vector availability from cheap predicates (endpoint + opt-in + query
-    // length + per-scope compat) — never by eagerly calling the adapter.
-    // QA21/23: the AND-gate's profile match needs the adapter's CURRENT
-    // `tool_profile_hash` alongside its `tool_id`.
+    // Resolve vector availability from the selected adapter, current send
+    // conditions, query length, and replica profiles before computing a vector.
     let query_embeddable = parsed.query.chars().count() >= 2;
     let adapter_identity = active_embedding_adapter_identity(adapter_settings, ctx.control)?;
     let adapter_id = adapter_identity.as_ref().map(|(id, _)| id.clone());
-    // The evaluator has no transport. A selected loopback endpoint remains
-    // eligible offline, subject to its current device approval.
+    // Native and in-process execution need no network transport.
     let active_embedding = embedding_execution(adapter_settings, ctx.control);
     let uses_endpoint = active_embedding.is_some_and(|execution| execution.uses_endpoint());
-    if parsed.online && !uses_endpoint {
-        if requested_mode == SearchMode::Vector
-            && decoded_cursor.is_none()
-            && query_embeddable
-            && active_embedding.is_none()
-        {
-            // This explicit fresh vector request consumes a configured profile;
-            // retain its typed unavailable reason before the generic no-endpoint error.
-            adapter_settings
-                .role_configuration_ready("embedding")
-                .map_err(adapter_to_kio)?;
-        }
-        return Err(KioError::invalid_usage(
-            "search --online requires an active network embedding adapter",
-        ));
-    }
     let embedding_opt_in = if !uses_endpoint && active_embedding.is_some() {
         true
     } else {
@@ -518,8 +495,7 @@ fn run_search_inner(
     let mut vector_precheck = resolve_vector_availability(
         requested_mode,
         &replica_embedding_states,
-        // Offline blocks only the selected external transport. Endpoint and
-        // current-approval checks remain independent predicates below.
+        // Offline also blocks loopback endpoints.
         parsed.offline
             && active_embedding
                 .is_none_or(|execution| !embedding_transport_allowed(execution, true)),
@@ -541,31 +517,11 @@ fn run_search_inner(
         vector_precheck =
             VectorAvailability::NativeUnavailable(crate::eg2::WorkerError::ModelMissing);
     }
-    if parsed.online
-        && requested_mode == SearchMode::Vector
-        && decoded_cursor.is_none()
-        && query_embeddable
-        && matches!(&vector_precheck, VectorAvailability::Unauthorized)
-    {
-        // Compatible index selection is already proven. An invalid selected
-        // private credential retains its original typed error; valid missing
-        // consent still follows the ordinary Unauthorized branch below.
-        adapter_settings
-            .role_credentials_ready("embedding")
-            .map_err(adapter_to_kio)?;
-    }
     let precheck_mode = resolve_search_mode(requested_mode, &vector_precheck)?;
     // Budget disclosure is observational for every search mode, including free
     // local embeddings. Missing or unavailable billing state never means zero.
     let ledger_path = ledger_db_path(ctx.control);
     let mut budget_observation = observe_budget(&ledger_path, ctx.control);
-
-    if parsed.online {
-        // `--online` selects the remote execution path; it neither manufactures
-        // a grant nor permits the normal auto/hybrid text fallback when the
-        // remote adapter, index, or approval cannot support this request.
-        resolve_search_mode(SearchMode::Vector, &vector_precheck)?;
-    }
 
     // Only now, and only when the pre-resolved mode uses vectors, compute (send)
     // the query embedding. In --text this branch is never taken, so the query is
@@ -667,9 +623,6 @@ fn run_search_inner(
     } else {
         vector_precheck
     };
-    if parsed.online {
-        resolve_search_mode(SearchMode::Vector, &vector)?;
-    }
     let mode = resolve_search_mode(requested_mode, &vector)?;
     // PC24 (05 §1.5/§1.8): the page-1 query vector's digest — present only
     // when a vector was actually obtained (vector|hybrid), matching
@@ -1933,7 +1886,6 @@ mod tool_lock_tests {
                 since: None,
                 limit: 10,
                 cursor: Some("invalid cursor".into()),
-                online: false,
                 offline: true,
             },
         )

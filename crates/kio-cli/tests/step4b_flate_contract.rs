@@ -256,7 +256,7 @@ fn flate_01_compressed_cid_pdf_indexes_offline_with_enhancement_pending() {
         .arg("--json")
         .assert()
         .success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
 
@@ -355,7 +355,7 @@ fn flate_03_chance_bt_raster_pdf_routes_to_ocr_without_schema_error() {
         .assert()
         .success();
     assert!(!trace.exists(), "unapproved OCR reached the provider");
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
 
@@ -397,7 +397,7 @@ fn flate_02_objstm_two_byte_codes_index_offline() {
         .arg("--json")
         .assert()
         .success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
 

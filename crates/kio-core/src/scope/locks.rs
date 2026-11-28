@@ -290,14 +290,6 @@ struct BoundLeaseIdentity {
     identity: crate::platform::DirectoryHandleIdentity,
 }
 
-pub(crate) fn acquire_retained_store_lock(kio: &File) -> Result<RetainedStoreLock> {
-    acquire_retained_store_lock_with_control(
-        &LockSession::default(),
-        kio,
-        &crate::control::ControlHandle::default(),
-    )
-}
-
 pub(crate) fn acquire_retained_store_lock_with_control(
     session: &LockSession,
     kio: &File,

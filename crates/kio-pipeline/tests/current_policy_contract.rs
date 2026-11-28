@@ -163,7 +163,6 @@ fn managed_preview_applies_parent_deny_before_opening_raw_bytes() {
         ScanPreviewRequest {
             scope_path: "ignored-display-path".to_owned(),
             include_raw_hashes: true,
-            require_network_approval: false,
         },
     )
     .unwrap();
@@ -191,7 +190,6 @@ fn managed_preview_is_read_only_and_presend_policy_is_live() {
         ScanPreviewRequest {
             scope_path: String::new(),
             include_raw_hashes: false,
-            require_network_approval: false,
         },
     )
     .unwrap();
@@ -236,7 +234,6 @@ fn planned_child_preview_uses_retained_rules_before_hashing() {
         ScanPreviewRequest {
             scope_path: "display-only".to_owned(),
             include_raw_hashes: true,
-            require_network_approval: false,
         },
         false,
     )

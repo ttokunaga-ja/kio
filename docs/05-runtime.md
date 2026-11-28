@@ -34,9 +34,9 @@ hybrid RRF(text, vector)   両方利用可能時のみ。auto モードがデフ
 `auto` の解決順:
 
 ```
---offline 指定 かつ embedding Adapter が外部ネットワークを使う → text fallback (fallback_reason="offline" — 送信自体を行わない短絡。下記)
+--offline 指定 かつ embedding Adapter が HTTP 通信を使う → text fallback (fallback_reason="offline" — 送信自体を行わない短絡。下記)
 embedding profile_hash 不一致 → text fallback (KIO-E-SEARCH-VEC-INCOMPAT-001)
-embedding 承認なし (下記 consent gate。online_api / offline_api) → text fallback (KIO-E-SEARCH-VEC-UNAUTHORIZED-001)
+embedding の送信条件を満たさない (下記参照) → text fallback (KIO-E-SEARCH-VEC-UNAUTHORIZED-001)
 同一 query が in-flight ([04-pipeline.md §5.4](04-pipeline.md)) → text fallback (fallback_reason="embedding_in_flight")
 query embedding 応答が受入検査 ([04-pipeline.md §5.1](04-pipeline.md)) で contract violation → text fallback (fallback_reason="embedding_contract_violation")
 上記のいずれにも該当せず vector のみ利用不能 (index 未構築等の技術的理由) → text
@@ -45,36 +45,24 @@ query embedding 応答が受入検査 ([04-pipeline.md §5.1](04-pipeline.md)) �
 ```
 
 解決順の列挙は**判定順序**でもある — 複数条件が同時に成立する場合は先に列挙された行の
-`fallback_reason` / error code を採用する (profile 不一致 (INCOMPAT) が承認なし (UNAUTHORIZED) に先行)。
+`fallback_reason` / error code を採用する (profile 不一致 (INCOMPAT) が送信条件の不成立 (UNAUTHORIZED) に先行)。
 
-**query embedding の consent gate**: image | vector | hybrid の fresh page 1 の query 送信は
-[07 §3](07-adapter-spec.md#3-ネットワーク送信原則と-opt-in-正本) の承認に従う。
-外部宛先は許可された参加 scope の一つ以上の exact paired grant、loopback は device endpoint
-approval を使う。query 本文だけを送り、secret hold と必要な secret-send grant は維持する。
+**query embedding の送信条件**。fresh page 1 の image / vector / hybrid は [07 §3](07-adapter-spec.md) に従う。
+参加 scope の現行ポリシーを検証し、選択した scope の writer lease を取得する。送信する内容は query 本文のみ。
+課金台帳の更新前に送信条件を確認し、外部への dispatch 時に端末の送信状態を再検査する。
 
-fresh page 1 は、許可を与える参加 scope の writer lease を取得し、**current policy と exact
-送信承認を再検証してから** HTTP dispatch に進む。`online_api` では、この最終検証は writable
-source cost ledger の open・stale sweep・claim より前に行う。先行した revoke は送信を拒否し、
-外部送信の取得済み lease と別プロセスで競合する revoke は待機せず `KIO-E-STORE-LOCKED-001` (exit 3) で失敗し、
-当該 in-flight 処理の終了後に明示的な再試行が必要となる。送信済み bytes は取り消せない。
-
-承認が成立しない場合、通常の auto / `--mode hybrid` は text fallback
+送信条件を満たさない場合、通常の auto / `--mode hybrid` は text fallback
 (`fallback_reason="embedding_not_authorized"`)、`--mode image` / `--mode vector` 明示は
 `KIO-E-SEARCH-VEC-UNAUTHORIZED-001` で error。`--offline`、同一 query の並行実行
 (`embedding_in_flight`、[04-pipeline.md §5.4](04-pipeline.md))、応答の受入検査違反
 (`embedding_contract_violation`、[04-pipeline.md §5.1](04-pipeline.md)) でも通常の auto / hybrid は
 理由付きで text に縮退する。明示 image / vector の利用不能は `KIO-E-SEARCH-VEC-UNAVAIL-001` で error。
 
-**`search --online` は active な HTTP embedding Adapter と利用可能な vector 経路を要求する**。
-cloud / local endpoint の両方を選べるが、一時 opt-in ではない。
-Adapter・index・該当送信承認の不足は error にする。offline の外部通信禁止と loopback 例外は
-[07 §3](07-adapter-spec.md#3-ネットワーク送信原則と-opt-in-正本) に従い、禁止される送信だけが
-通常 auto/hybrid の `fallback_reason="offline"`、明示 image/vector の
-`KIO-E-SEARCH-VEC-UNAVAIL-001` になる。
+送信状態 OFF と `--offline` の境界は [07 §3](07-adapter-spec.md) に従う。
+通信できないとき、通常 auto/hybrid は text に fallback し、明示 image/vector はエラーを返す。
 
 EG2 の native 実行はネットワークを使わず、
 モデル準備済みなら `--offline` でも text/image/query を処理する。モデル download は行わない。
-`--online` は active HTTP profile と vector 経路の要求であり、EG2 への一時切替や送信許可ではない。
 Task と query の無料実行記録は [04-pipeline.md §5](04-pipeline.md) に従う。
 
 モデル未準備・同意未了・hash 不一致・runtime/resource 失敗は理由付き unavailable とする。
@@ -83,9 +71,8 @@ Task と query の無料実行記録は [04-pipeline.md §5](04-pipeline.md) に
 [06-cli-spec.md §8](06-cli-spec.md) に従う。既存 vector/text の利用可能性を資源 pause で失わせない。
 
 **page 2+ の cursor replay は page 1 の device-local query vector を再利用し、再送信・再課金しない**
-(§1.5)。ただし、現在の policy・grant・`--offline` を含む mode precheck と cursor の整合性検査は残る。
-キャッシュ済み vector は失効した grant の代わりにはならず、条件変更で mode / query hash が変われば
-replay は拒否される。cache の欠落・破損時も再送信せず `KIO-E-SEARCH-CURSOR-001` で拒否する。
+(§1.5)。再生時も現在の scope ポリシー、端末の送信状態、`--offline`、cursor の整合性を検査する。
+条件変更で mode / query hash が変われば replay は拒否される。cache の欠落・破損時も再送信せず `KIO-E-SEARCH-CURSOR-001` で拒否する。
 
 image mode は文字 query を画像候補に限定する。画像ファイルを query にする構文ではない。
 共通 runner の Completed query vector で同 profile の image vector を cosine 採点する。
@@ -100,8 +87,8 @@ producer 混在の互換性は [03-data-model.md §7](03-data-model.md) に従�
 kio search "..."             # auto
 kio search "..." --mode text    # text only
 kio search "..." --mode vector  # vector only。失敗時は error
-kio search "..." --mode hybrid  # hybrid を要求。vector が利用不能なら text に縮退 (--online の例外は §1.1)
-kio search "..." [--online|--offline]  # 既存承認による HTTP 検索要求 / 外部ネットワーク禁止 (§1.1)
+kio search "..." --mode hybrid  # vector が利用不能なら text に縮退
+kio search "..." [--offline]  # loopback を含む HTTP 通信を止める (§1.1)
 ```
 
 ## 1.3 RRF (Reciprocal Rank Fusion)
@@ -397,7 +384,7 @@ commit/evidence export は ancestry walk を必要としない。
 `aggregator` object は cursor が凍結する `collection_generation` だけを返す (§1.8)。
 `applied` と `fallback_reason` はこの object に含めない。検索モードの縮退理由はトップレベルの `fallback_reason` を使う。
 
-**成功応答 (exit 0) の `error_code` は縮退原因の機械可読分類であり、失敗判定には使わない** — 失敗判定は exit code (非 0) が正 ([06-cli-spec.md §7](06-cli-spec.md)。上例は vector 未承認の text fallback で、`results` は有効な結果である)。`evidence_pointer` は [08-evidence-pointer-spec.md §2](08-evidence-pointer-spec.md) の schema を **そのまま** 埋め込む。root (`.kio`) の信頼は `evidence_pointer.scope_id` を正とし、`results[].scope_path` は解決を高速化する表示・ヒント用の絶対パスである (truth vs cache の不変条件。解決手順は [08-evidence-pointer-spec.md §3.1](08-evidence-pointer-spec.md))。
+**成功応答 (exit 0) の `error_code` は縮退原因の機械可読分類であり、失敗判定には使わない** — 失敗判定は exit code (非 0) が正 ([06-cli-spec.md §7](06-cli-spec.md)。上例は embedding の送信条件を満たせない場合の text fallback で、`results` は有効な結果である)。`evidence_pointer` は [08-evidence-pointer-spec.md §2](08-evidence-pointer-spec.md) の schema を **そのまま** 埋め込む。root (`.kio`) の信頼は `evidence_pointer.scope_id` を正とし、`results[].scope_path` は解決を高速化する表示・ヒント用の絶対パスである (truth vs cache の不変条件。解決手順は [08-evidence-pointer-spec.md §3.1](08-evidence-pointer-spec.md))。
 
 `evidence_uri` は Evidence Pointer の正規テキスト形 ([08-evidence-pointer-spec.md §2.3](08-evidence-pointer-spec.md)) であり、そのまま `kio open` / `kio view` / `kio evidence verify` の引数に渡せる。
 
@@ -556,7 +543,7 @@ rebuild に不変である。**逆引きの探索範囲は検索対象 commit �
 `chunks` 行は purge 以外で削除されないため、限定しないと旧 gen の chunk が候補に残る。
 
 **image 行は vector lane からのみ生じる**。`--mode text` や
-embedding 未承認の text fallback (§1.1) では image 行を返さない。画像が自前で持つ得点は
+embedding の送信条件を満たせない場合の text fallback (§1.1) では image 行を返さない。画像が自前で持つ得点は
 vector だけであり、参照元 chunk の text rank だけで順位を付けると**その chunk の重複行を
 別名で返す**ことになるためである。text 経路でも図には到達できる — chunk 行の
 `related_images[]` がそれを担う。
@@ -730,7 +717,7 @@ publish する。**スタンプは reader-side repair の信号ではない。
    global 再採点は行わない。
 5. 統合後の候補列に §1.4 の多様化規則を適用する。単一 scope と横断検索で同じ内部値を使い、
    cursor の query_hash にも順位計算の値を含める (§1.5)。
-6. image / vector / hybrid の横断条件は [03-data-model.md §7](03-data-model.md) に従う。embedding profile が全 scope で一致しない場合、横断部分は text (BM25 rank) のみで統合し、`fallback_reason` に記録する (**`--mode image` / `--mode vector` 明示時は fallback しない** — profile 不一致の scope を KIO-E-SEARCH-VEC-INCOMPAT-001 の excluded_scopes として除外し、全 scope 除外なら error — §1.2 の「失敗時は error」と同じ)。各 selected scope は replica/source-index candidate を読む前に `kio_format_version == KIO_FORMAT_VERSION` を検証する。missing、非 string、malformed、older/newer、未知を含む任意の不一致は `KIO-E-STORE-VERSION-001` / exit 8 で**command 全体を直ちに停止**し、当該 scope を `excluded_scopes` や `fallback_reason` に入れて healthy scope の partial result を返さない。source SQLite への書込みは行わない。**全 scope の除外理由が同一 code の場合、command は当該 code とその単独実行時の exit を返す (一般規則)** — REBUILDING → exit 3・INCOMPAT → exit 8・journal (`KIO-E-PURGE-JOURNAL-ACTIVE-001` — §3.5) → exit 3・DUP → exit 3 (ユーザーの dedupe 後に回復可能 — [08-evidence-pointer-spec.md §4.3](08-evidence-pointer-spec.md) の registry_duplicate = 3 と同一分類)。理由が混在して全 scope 除外となった場合は通常の SCOPE-ALL-FAILED とし、**exit は除外理由の retryability で分割する — 単独時 exit 3 の code (REBUILDING・journal・DUP・timeout 等の retryable 系) を 1 つでも含めば exit 3、全て permanent 系なら exit 4** (横断規約の「4 = 再試行で進展しない」([06-cli-spec.md §7](06-cli-spec.md)) と整合 — retryable 理由の scope は再試行で回復し得る)。個別理由は excluded_scopes[].reason で判別する。embedding 承認の consent gate (§1.1) は**送信 gate であり per-scope の除外条件ではない** — 承認ゼロなら通常の auto / hybrid は検索全体が text fallback (--mode image / --mode vector / --online 明示時は error。excluded_scopes には計上しない)。§1.1 の送信 gate を満たして送信された query vector は profile 互換な全参加 scope の vector 検索に用いる (未承認 scope も含む — 送信は 1 回であり scope 別の再送信は発生しない)
+6. image / vector / hybrid の横断条件は [03-data-model.md §7](03-data-model.md) に従う。embedding profile が全 scope で一致しない場合、横断部分は text (BM25 rank) のみで統合し、`fallback_reason` に記録する (**`--mode image` / `--mode vector` 明示時は fallback しない** — profile 不一致の scope を KIO-E-SEARCH-VEC-INCOMPAT-001 の excluded_scopes として除外し、全 scope 除外なら error — §1.2 の「失敗時は error」と同じ)。各 selected scope は replica/source-index candidate を読む前に `kio_format_version == KIO_FORMAT_VERSION` を検証する。missing、非 string、malformed、older/newer、未知を含む任意の不一致は `KIO-E-STORE-VERSION-001` / exit 8 で**command 全体を直ちに停止**し、当該 scope を `excluded_scopes` や `fallback_reason` に入れて healthy scope の partial result を返さない。source SQLite への書込みは行わない。**全 scope の除外理由が同一 code の場合、command は当該 code とその単独実行時の exit を返す (一般規則)** — REBUILDING → exit 3・INCOMPAT → exit 8・journal (`KIO-E-PURGE-JOURNAL-ACTIVE-001` — §3.5) → exit 3・DUP → exit 3 (ユーザーの dedupe 後に回復可能 — [08-evidence-pointer-spec.md §4.3](08-evidence-pointer-spec.md) の registry_duplicate = 3 と同一分類)。理由が混在して全 scope 除外となった場合は通常の SCOPE-ALL-FAILED とし、**exit は除外理由の retryability で分割する — 単独時 exit 3 の code (REBUILDING・journal・DUP・timeout 等の retryable 系) を 1 つでも含めば exit 3、全て permanent 系なら exit 4** (横断規約の「4 = 再試行で進展しない」([06-cli-spec.md §7](06-cli-spec.md)) と整合 — retryable 理由の scope は再試行で回復し得る)。個別理由は excluded_scopes[].reason で判別する。embedding の送信条件 (§1.1) は**送信 gate であり per-scope の除外条件ではない** — 送信条件を満たさなければ通常の auto / hybrid は検索全体が text fallback (--mode image / --mode vector 明示時は error。excluded_scopes には計上しない)。§1.1 の送信 gate を満たして送信された query vector は profile 互換な全参加 scope の vector 検索に用いる (送信は 1 回であり scope 別の再送信は発生しない)
 
 ### replica の候補経路と cursor
 
@@ -1603,14 +1590,10 @@ Kio は **常駐 daemon を持たない**。処理の寿命は CLI command に�
 kio index / kio snapshot create / kio snapshot auto / kio tag (refs/tags-v1 更新) / kio gc / kio purge /
 kio repair rebuild-db / kio repair verify-objects /
 kio batch resume / kio batch retry / kio batch abandon / kio reindex /
-kio adapter revoke
+kio adapter secrets --send-secrets TOOL
 ```
 
-承認系の scope.json 更新 — 承認操作（`kio adapter approve` の paired record publish）、approval_pending の記録、
-`kio adapter revoke` — は、いずれも retained store lock と束縛済み metadata handle を使う
-locked mutation として直列化する。atomic rename は publication であり CAS ではない。並行する
-approve × revoke の比較不一致は `KIO-E-ADAPTER-APPROVAL-CONFLICT-001` (exit 5) で終端し、
-fresh な明示承認を要する。[07-adapter-spec.md §3](07-adapter-spec.md)
+端末の送信状態の更新と dispatch の直列化は [07 §3](07-adapter-spec.md) に従う。
 
 batch 系と reindex は外部副作用 (upload / job 作成) と batch_requests の状態遷移を伴うため lock 必須
 ([04-pipeline.md §5.8](04-pipeline.md) — 並行 resume が同一行へ別 intent_token を書くと先行 job が
@@ -1618,7 +1601,7 @@ batch 系と reindex は外部副作用 (upload / job 作成) と batch_requests
 
 規約:
 
-- 読み取り系 (search / log / view / open / inspect / evidence verify / export / status / diff) は通常 `.kio/.lock` を取得しない。`kio index` と `kio search` の同時実行は許容し、検索は scope の `.kio/index/sqlite.db` ではなく公開済み `aggregator.sqlite` の projection だけを読む。例外として、fresh page 1 で HTTP query embedding を送る search は、許可を与える参加 scope の writer lease を取得し、current policy / 該当送信承認を最終検証して処理終了まで保持する (§1.1)
+- 読み取り系 (search / log / view / open / inspect / evidence verify / export / status / diff) は通常 `.kio/.lock` を取得しない。`kio index` と `kio search` の同時実行は許容し、検索は scope の `.kio/index/sqlite.db` ではなく公開済み `aggregator.sqlite` の projection だけを読む。例外として、fresh page 1 で HTTP query embedding を送る search は、選択した参加 scope の writer lease を処理終了まで保持し、現行の scope ポリシーと端末の送信状態を検査する (§1.1)
 - search の予算観測、無料 local claim と有料 query 記帳は [04 §5.4](04-pipeline.md#54-cost-guardrail--kill-switch) に従う。
 - `.kio/.lock` を取得できない場合、書き込み系コマンドは**待機せず即座に失敗する**: error code `KIO-E-STORE-LOCKED-001`、exit code 3 (retryable、[06-cli-spec.md §7](06-cli-spec.md))。lock には保持プロセスの pid と取得時刻を記録する。保持プロセスが存在しない stale lock は次の取得試行で回収してよいが、回収と取得は同じ排他の下で行い、crash 後も二つの writer が同時に lock を保持しない。lock ファイルが存在するだけでは保持中と判定しない。排他の機構は OS 固有層が選び、spec は定めない
 - current storage format では `.kio/.store-gate` が必須である ([03-data-model.md](03-data-model.md))。writer と unreachable inventory は store を変更しない方法で相互排除する。gate の欠落・unsafe 状態は fail-closed とし自動修復しない。旧 1.0.0 / 2.0.0 は gate 検査より先の version 検査で `KIO-E-STORE-VERSION-001` / exit 8 とする

@@ -193,7 +193,7 @@ fn initialize_paid_ledger(dir: &TempDir) {
 /// Paid/mock fixtures must grant adapters explicitly; indexing never creates an
 /// egress grant as a side effect.
 fn approve_all_adapters(dir: &TempDir) {
-    json_success(dir, ["adapter", "approve", "--all", "--yes"]);
+    json_success(dir, ["adapter", "external-send", "on"]);
 }
 
 fn kio<const N: usize>(dir: &TempDir, args: [&str; N]) -> Command {
@@ -996,23 +996,20 @@ fn r11_1_help_and_version_still_exit_zero() {
 }
 
 #[test]
-fn ct2_approve_002_preview_writes_nothing() {
+fn adapter_status_is_read_only_in_a_scope() {
     let dir = scope();
     fs::write(dir.path().join("a.txt"), "hello").unwrap();
     let before_head = head(&dir);
     let scope_bytes = fs::read(dir.path().join(".kio/scope.json")).unwrap();
-    json_success(&dir, ["adapter", "approve", "--all", "--preview"]);
+    assert_eq!(
+        json_success(&dir, ["adapter", "status"])["external_send"],
+        "off"
+    );
     assert_eq!(head(&dir), before_head);
     assert_eq!(
         fs::read(dir.path().join(".kio/scope.json")).unwrap(),
         scope_bytes
     );
-    let scope: Value = serde_json::from_slice(&scope_bytes).unwrap();
-    assert!(!scope["approvals"].as_array().is_some_and(|approvals| {
-        approvals
-            .iter()
-            .any(|approval| approval["status"] == "active")
-    }));
 }
 
 #[test]
@@ -1037,28 +1034,6 @@ fn ct2_approve_003_preview_required_fields() {
     ] {
         assert!(preview.get(key).is_some(), "missing {key}");
     }
-}
-
-#[test]
-fn ct2_approve_004_adapter_approve_records_before_index() {
-    let dir = scope();
-    fs::write(dir.path().join("a.txt"), "hello").unwrap();
-    json_success(&dir, ["adapter", "approve", "--all", "--yes"]);
-    let scope: Value =
-        serde_json::from_slice(&fs::read(dir.path().join(".kio/scope.json")).unwrap()).unwrap();
-    assert!(
-        scope["approvals"]
-            .as_array()
-            .is_some_and(|approvals| { approvals.iter().any(|row| row["status"] == "active") })
-    );
-    let scope_bytes = fs::read(dir.path().join(".kio/scope.json")).unwrap();
-    json_success(&dir, ["adapter", "status"]);
-    assert_eq!(
-        fs::read(dir.path().join(".kio/scope.json")).unwrap(),
-        scope_bytes
-    );
-    let output = json_success(&dir, ["index", "--yes"]);
-    assert!(output["commit_hash"].as_str().is_some());
 }
 
 #[test]
@@ -1339,89 +1314,7 @@ fn ct2_network_001_yes_does_not_issue_online_tasks() {
     }));
 }
 
-#[test]
-fn ct2_network_002_adapter_approval_grants_egress_yes_does_not() {
-    // R9-2: PDF fixtures so the adapter-approval / ready_for_online_adapter task path
-    // is exercised (text-native files no longer enqueue online tasks).
-    let yes_dir = scope();
-    initialize_paid_ledger(&yes_dir);
-    fs::write(yes_dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    json_success(&yes_dir, ["index", "--yes"]);
-    let yes_scope: Value =
-        serde_json::from_slice(&fs::read(yes_dir.path().join(".kio/scope.json")).unwrap()).unwrap();
-    assert!(!yes_scope["approvals"].as_array().is_some_and(|approvals| {
-        approvals
-            .iter()
-            .any(|approval| approval["status"] == "active")
-    }));
-
-    let approve_dir = scope();
-    initialize_paid_ledger(&approve_dir);
-    fs::write(approve_dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    // Grant the current profile, then require that exact device-and-scope grant
-    // for an explicit HTTP invocation. `--online` is only a route selection.
-    approve_all_adapters(&approve_dir);
-    json_success(&approve_dir, ["index", "--yes", "--online"]);
-    let approved = json_success(&approve_dir, ["adapter", "status"]);
-    assert!(
-        approved["effective"]
-            .as_array()
-            .is_some_and(|effective| { effective.iter().any(|grant| grant["permitted"] == true) })
-    );
-
-    let online_dir = scope();
-    initialize_paid_ledger(&online_dir);
-    fs::write(online_dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    let error = json_failure(&online_dir, ["index", "--yes", "--online"], 2);
-    assert_eq!(error["error_code"], "KIO-E-CONFIG-USAGE-001");
-    assert!(
-        error["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("active external-send approval"))
-    );
-    // Invocation-local `--online` never creates a persistent adapter grant.
-    let online_scope: Value =
-        serde_json::from_slice(&fs::read(online_dir.path().join(".kio/scope.json")).unwrap())
-            .unwrap();
-    assert!(
-        !online_scope["approvals"]
-            .as_array()
-            .is_some_and(|approvals| {
-                approvals
-                    .iter()
-                    .any(|approval| approval["status"] == "active")
-            })
-    );
-}
-
 /// Scope-local configuration selects policy, but never publishes consent.
-#[test]
-fn ct2_network_004_scope_local_config_does_not_publish_approval() {
-    let dir = scope();
-    initialize_paid_ledger(&dir);
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\nallow_network = true\n",
-    )
-    .unwrap();
-    fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    let before: Value =
-        serde_json::from_slice(&fs::read(dir.path().join(".kio/scope.json")).unwrap()).unwrap();
-    json_success(&dir, ["index", "--yes"]);
-    let after: Value =
-        serde_json::from_slice(&fs::read(dir.path().join(".kio/scope.json")).unwrap()).unwrap();
-    assert_eq!(after["approvals"], before["approvals"]);
-    let status = json_success(&dir, ["status"]);
-    assert!(
-        status["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|task| task["input_path"] == "a.pdf"
-                && task["fallback_reason"] == "network_opt_in_required")
-    );
-    assert!(ledger_lines(&dir).is_empty());
-}
 
 #[test]
 fn ct2_network_003_adapter_revoke_blocks_future_online_work() {
@@ -1430,7 +1323,7 @@ fn ct2_network_003_adapter_revoke_blocks_future_online_work() {
     approve_all_adapters(&dir);
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
     json_success(&dir, ["index", "--yes"]);
-    json_success(&dir, ["adapter", "revoke", "--all"]);
+    json_success(&dir, ["adapter", "external-send", "off"]);
     // R9-2: the post-revoke online-task subject is a PDF (non-text-native).
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["new after revoke"])).unwrap();
     let before_head = fs::read(dir.path().join(".kio/HEAD")).unwrap();
@@ -1696,7 +1589,7 @@ fn r11_2_batch_resume_budget_pause_exits_6() {
     );
     assert!(pause.contains("reservation needs USD "), "{pause}");
     assert!(
-        pause.contains("`kio batch resume --recheck-budget --online --batch`"),
+        pause.contains("`kio batch resume --recheck-budget --batch`"),
         "{pause}"
     );
     assert_eq!(pauses.next(), None, "{stderr}");
@@ -3951,8 +3844,8 @@ fn f5_final_index_warning_includes_paid_child_work_from_this_invocation() {
             .any(|row| { row["path"] == "child" && row["status"] == "indexed" }),
         "fixture must enroll a managed child: {enrolled}"
     );
-    run(&parent, &["adapter", "approve", "--all", "--yes"]);
-    run(&child, &["adapter", "approve", "--all", "--yes"]);
+    run(&parent, &["adapter", "external-send", "on"]);
+    run(&child, &["adapter", "external-send", "on"]);
     fs::write(
         child.join("priced.md"),
         format!("# Priced content\n\n{}\n", "priced content ".repeat(240)),
@@ -3993,7 +3886,7 @@ fn f5_final_index_warning_includes_paid_child_work_from_this_invocation() {
     );
     assert!(!trace.exists(), "setup must not issue an embedding attempt");
 
-    let indexed = run(&parent, &["index", "--online", "--yes", "--realtime"]);
+    let indexed = run(&parent, &["index", "--yes", "--realtime"]);
     let after = total();
     let delta = after - before;
     assert!(

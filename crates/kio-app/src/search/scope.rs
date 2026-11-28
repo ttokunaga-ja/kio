@@ -63,11 +63,7 @@ pub(crate) struct ParsedSearch {
     pub(crate) limit: u64,
     pub(crate) cursor: Option<String>,
     pub(crate) time_selector_flags: TimeSelectorFlags,
-    /// Select remote processing for this invocation; a matching explicit
-    /// device grant remains required. Mutually exclusive with `offline`.
-    pub(crate) online: bool,
-    /// Prohibit external sends for this invocation regardless of approval.
-    /// Approved loopback and in-process execution remain eligible.
+    /// Prohibit network communication, including loopback, for this invocation.
     pub(crate) offline: bool,
 }
 
@@ -98,9 +94,7 @@ pub(crate) enum VectorAvailability {
     /// scopes disagree on embedding profile (03 §7 / 05 §1.8(5)) → text
     /// fallback + fallback_reason (KIO-E-SEARCH-VEC-INCOMPAT-001).
     Incompatible,
-    /// PC1 line (c) / PC4/PC6: no participating scope satisfies the exact
-    /// device+scope send grant (05 §1.1 — an OR across scopes). `--online`
-    /// selects an online adapter but never creates that grant.
+    /// The current device send state or scope policy does not permit the query.
     /// KIO-E-SEARCH-VEC-UNAUTHORIZED-001.
     Unauthorized,
     /// PC1 lines (d)-(f): a technical, transient/structural unavailability —
@@ -226,8 +220,8 @@ pub(crate) fn replica_image_embedding_state(
 /// blocked by offline external-network posture; the endpoint is configured;
 /// every searched scope has a
 /// compatible embedding index (03 §7, cross-scope inconsistency also counts
-/// as incompatible per 05 §1.8(5)); the send consent gate is satisfied
-/// (PC4 — OR across scopes, computed by the caller via
+/// as incompatible per 05 §1.8); a participating scope satisfies the
+/// send conditions (computed by the caller via
 /// `embedding_opt_in_for_scopes`); AND a query embedding is obtainable.
 pub(crate) fn resolve_vector_availability(
     requested: SearchMode,
@@ -272,8 +266,7 @@ pub(crate) fn resolve_vector_availability(
         matches!(requested, SearchMode::Vector | SearchMode::Image)
             && any_compatible
             && (any_incompatible || any_absent);
-    // PC1 line (b): profile incompatibility precedes the PC1 line (c) consent
-    // check below (an incompatible scope's approval state is moot).
+    // Profile incompatibility takes precedence over the send conditions.
     if (any_incompatible || (any_compatible && any_absent)) && !vector_explicit_partial_compat {
         VectorAvailability::Incompatible
     } else if !any_compatible {
@@ -281,10 +274,6 @@ pub(crate) fn resolve_vector_availability(
             reason: "embedding_index_missing",
         }
     } else if !embedding_opt_in {
-        // PC1 line (c) / PC4/PC6: a compatible index exists, but sending the
-        // query embedding needs the OR-across-scopes send consent gate (07
-        // §3). Without it, offer text, never a send — this is a user-consent
-        // gap, not a technical failure (PC2).
         VectorAvailability::Unauthorized
     } else if !query_embeddable {
         VectorAvailability::Unavailable {

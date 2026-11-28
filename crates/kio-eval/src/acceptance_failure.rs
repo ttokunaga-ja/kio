@@ -561,7 +561,7 @@ fn setup_online_task(
     debug_ok(
         options,
         device,
-        &["adapter", "approve", "--all", "--yes"],
+        &["adapter", "external-send", "on"],
         &[("KIO_TEST_MISTRAL_OCR", "mock")],
     )?;
     debug_ok(
@@ -589,7 +589,7 @@ fn setup_batch_task(device: &Device, options: &FailureOptions) -> Result<(), Acc
     debug_ok(
         options,
         device,
-        &["adapter", "approve", "--all", "--yes"],
+        &["adapter", "external-send", "on"],
         &[("KIO_TEST_MISTRAL_OCR", "mock")],
     )?;
     debug_ok(

@@ -44,17 +44,16 @@ fn empty_preview() -> IndexPreviewResponse {
         excluded_candidates: records([]),
         sensitive_candidates: records([]),
         network_transmission_policy: NetworkTransmissionPolicy {
-            default: "disabled until adapter approve".to_owned(),
-            yes_grants_network: false,
+            default: "external send off".to_owned(),
         },
         adapter_execution_mode: AdapterExecutionMode {
             markdownize: "deterministic_library baseline".to_owned(),
-            embedding: "not generated without online opt-in".to_owned(),
+            embedding: "native or configured embedding adapter".to_owned(),
         },
         estimated_cost: None,
         budget_cap: None,
         estimated_completion:
-            "baseline completes in this run; online enhancement depends on budget and opt-in"
+            "baseline completes in this run; external enhancement depends on device permission and budget"
                 .to_owned(),
         candidates: records([]),
         extraction_issues: records([]),
@@ -71,10 +70,10 @@ fn empty_preview_legacy() -> Value {
         "status": "preview", "root": PathBuf::from("scope/日本語"), "scope": "scope-fixture",
         "estimated_file_count": 0_usize, "estimated_size_bytes": 0_u64, "large_files": [],
         "effective_ignore": ".kioignore + built-in secrets Tier A", "excluded_candidates": [], "sensitive_candidates": [],
-        "network_transmission_policy": {"default": "disabled until adapter approve", "yes_grants_network": false},
-        "adapter_execution_mode": {"markdownize": "deterministic_library baseline", "embedding": "not generated without online opt-in"},
+        "network_transmission_policy": {"default": "external send off"},
+        "adapter_execution_mode": {"markdownize": "deterministic_library baseline", "embedding": "native or configured embedding adapter"},
         "estimated_cost": null, "budget_cap": null,
-        "estimated_completion": "baseline completes in this run; online enhancement depends on budget and opt-in", "candidates": [],
+        "estimated_completion": "baseline completes in this run; external enhancement depends on device permission and budget", "candidates": [],
     })
 }
 
@@ -200,7 +199,7 @@ fn published() -> IndexPublishedResponse {
         status: "noop".to_owned(),
         approval_method: "existing".to_owned(),
         network_allowed: false,
-        network_opt_in: false,
+        external_send_hold_reason: None,
         pending_online_tasks: 0,
         paused_tasks: 0,
         failed_files: 0,
@@ -229,7 +228,7 @@ fn published() -> IndexPublishedResponse {
 
 fn published_legacy() -> Value {
     json!({
-        "status": "noop", "approval_method": "existing", "network_allowed": false, "network_opt_in": false,
+        "status": "noop", "approval_method": "existing", "network_allowed": false, "external_send_hold_reason": null,
         "pending_online_tasks": 0_usize, "paused_tasks": 0_usize, "failed_files": 0_usize, "normalized_files": 0_usize, "pending_files": 0_usize,
         "skipped_unrecognized_binary_files": 0_usize, "embedding_tasks_executed": 0_usize, "embedding_tasks_failed": 0_usize,
         "tree_hash": "a".repeat(64), "commit_hash": null, "commit": null, "budget_status": "known", "budget_reason": null, "budget_warning": null, "skipped_units": [],
@@ -263,7 +262,7 @@ fn index_published_projection_preserves_commit_domain_payload_and_successful_gc(
     legacy["status"] = json!("indexed");
     legacy["approval_method"] = json!("yes");
     legacy["network_allowed"] = json!(true);
-    legacy["network_opt_in"] = json!(true);
+    legacy["external_send_hold_reason"] = json!("external_send_off");
     legacy["commit_hash"] = json!("b".repeat(64));
     legacy["commit"] = json!(commit);
     legacy["budget_warning"] = json!("non-blocking warning");
@@ -272,7 +271,7 @@ fn index_published_projection_preserves_commit_domain_payload_and_successful_gc(
     payload.status = "indexed".to_owned();
     payload.approval_method = "yes".to_owned();
     payload.network_allowed = true;
-    payload.network_opt_in = true;
+    payload.external_send_hold_reason = Some("external_send_off");
     payload.commit_hash = Some("b".repeat(64));
     payload.commit = Some(commit);
     payload.budget_warning = Some("non-blocking warning".to_owned());

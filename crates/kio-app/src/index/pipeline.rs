@@ -159,12 +159,11 @@ pub(crate) fn index_preview_response(
         excluded_candidates: excluded.finish()?,
         sensitive_candidates: sensitive.finish()?,
         network_transmission_policy: NetworkTransmissionPolicy {
-            default: "disabled until adapter approve".to_owned(),
-            yes_grants_network: false,
+            default: "external send off".to_owned(),
         },
         adapter_execution_mode: AdapterExecutionMode {
             markdownize: "deterministic_library baseline".to_owned(),
-            embedding: "not generated without online opt-in".to_owned(),
+            embedding: "native or configured embedding adapter".to_owned(),
         },
         estimated_cost: preview.estimated_cost.clone(),
         budget_cap: preview
@@ -172,7 +171,7 @@ pub(crate) fn index_preview_response(
             .as_ref()
             .and_then(|cost| cost.budget_cap_usd),
         estimated_completion:
-            "baseline completes in this run; online enhancement depends on budget and opt-in"
+            "baseline completes in this run; external enhancement depends on device permission and budget"
                 .to_owned(),
         candidates: preview.candidates.clone(),
         extraction_issues: DiskRecords::empty(),
@@ -1428,7 +1427,7 @@ pub(crate) fn run_index_pipeline(
             // A non-`.md`/non-code TEXT file folded to `application/octet-stream` (a `.yaml` /
             // `.json` / `Dockerfile`, or an uppercase-extension text-native file) is already
             // fully and finally handled by the local passthrough — enqueuing an OCR task
-            // shipped its bytes to the external API under `--online` (R9-2 routing violation)
+            // shipped its bytes to the external API under device permission (R9-2 routing violation)
             // and, when offline, left a permanent phantom pending that deflated enriched_ratio.
             if markdown_planning_ready
                 && (candidate.media_type == "application/pdf"

@@ -160,7 +160,7 @@ fn setup(dir: &TempDir, peer: &ClosingLoopback) {
     .unwrap();
     kio(dir, &["init"]).assert().success();
     kio(dir, &["ledger", "init"]).assert().success();
-    kio(dir, &["adapter", "approve", "local_embedding", "--yes"])
+    kio(dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
 }

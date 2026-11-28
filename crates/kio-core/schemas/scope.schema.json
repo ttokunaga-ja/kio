@@ -14,7 +14,7 @@
     "scope_path": { "type": "string", "minLength": 1 },
     "scan_approval": {
       "type": "object",
-      "description": "QA5 (docs/10-operations.md §1): the one-time scope-level scan approval record, distinct from the adapter-level network opt-in (`approvals[]`).",
+      "description": "QA5 (docs/10-operations.md §1): the one-time scope-level scan approval record.",
       "properties": {
         "scope_id": { "type": "string" },
         "root_path": { "type": "string" },
@@ -42,64 +42,6 @@
         "estimated_embedding_usd"
       ],
       "additionalProperties": false
-    },
-    "approvals": {
-      "type": "array",
-      "description": "QA21-27 (docs/07-adapter-spec.md §3): adapter-level network opt-in rows, distinct from `scan_approval`. One row per (scope_id, tool_id); revoke/invalidation updates `status` in place (rows are never deleted, for audit).",
-      "items": {
-        "type": "object",
-        "properties": {
-          "scope_id": { "type": "string" },
-          "tool_id": { "type": "string", "minLength": 1 },
-          "execution_mode": { "type": "string" },
-          "tool_profile_hash": { "type": "string" },
-          "grant_id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
-          "secrets_grant_id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
-          "approved_at": { "type": "string" },
-          "approval_method": { "type": "string" },
-          "status": { "type": "string", "enum": ["active", "revoked"] },
-          "revoked_at": { "type": "string" }
-        },
-        "required": [
-          "scope_id",
-          "tool_id",
-          "execution_mode",
-          "tool_profile_hash",
-          "approved_at",
-          "approval_method",
-          "status"
-        ],
-        "allOf": [
-          {
-            "if": {
-              "properties": { "status": { "const": "revoked" } },
-              "required": ["status"]
-            },
-            "then": { "required": ["revoked_at"] }
-          }
-        ],
-        "additionalProperties": false
-      }
-    },
-    "approval_pending": {
-      "type": "object",
-      "description": "QA21/25-27 (07 §3 L191-205): the single in-flight approval write-order's pending intent (a single object, not an array — approval operations are serialized under `.kio/.lock`).",
-      "properties": {
-        "scope_id": { "type": "string" },
-        "tool_id": { "type": "string", "minLength": 1 },
-        "execution_mode": { "type": "string" },
-        "tool_profile_hash": { "type": "string" },
-          "grant_id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
-          "secrets_grant_id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
-        "approved_at": { "type": "string" },
-        "approval_method": { "type": "string" }
-      },
-      "required": ["scope_id", "tool_id", "execution_mode", "tool_profile_hash", "approved_at", "approval_method"],
-      "additionalProperties": false
-    },
-    "approvals_initialized": {
-      "type": "boolean",
-      "description": "QA21/25-27 (07 §3 L176-205): consumed-marker for the one-time 'initial materialize' exception — set true in the same atomic write as the scope's first approval row publish (explicit or materialized), or as a revoke/self-heal-cleanup that actually removed a pending / revoked a row. `true` with `approvals` empty means the exception is already consumed (fail-closed for blanket auto-materialize), not a fresh scope."
     }
   },
   "additionalProperties": false

@@ -21,7 +21,7 @@ fn offline_index(root: &Path) -> crate::response::CommandResponse {
             max_total_bytes: None,
             preview: false,
             yes: true,
-            online: false,
+
             offline: true,
             realtime: false,
             batch: false,

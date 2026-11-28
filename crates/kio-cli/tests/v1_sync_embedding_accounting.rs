@@ -152,19 +152,14 @@ fn sync_embedding_known_rejection_reserves_only_the_attempted_group_and_retries_
         .assert()
         .success();
     kio(&dir, "mock", first)
-        .args(["adapter", "approve", "gemini_embedding_2", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
 
     // The first real synchronous group receives a confirmed 429. The second
     // group must not create a speculative reservation merely because it was in
     // the same planned batch.
-    let failed = run_json_success(
-        &dir,
-        "rate_limit",
-        first,
-        &["index", "--online", "--realtime"],
-    );
+    let failed = run_json_success(&dir, "rate_limit", first, &["index", "--realtime"]);
     assert!(
         failed["embedding_tasks_failed"]
             .as_u64()
@@ -235,16 +230,11 @@ fn sync_embedding_network_result_unknown_fences_restart_until_explicit_resend() 
         .assert()
         .success();
     kio(&dir, "mock", first)
-        .args(["adapter", "approve", "gemini_embedding_2", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
 
-    let failed = run_json_success(
-        &dir,
-        "network_error",
-        first,
-        &["index", "--online", "--realtime"],
-    );
+    let failed = run_json_success(&dir, "network_error", first, &["index", "--realtime"]);
     assert!(
         failed["embedding_tasks_failed"]
             .as_u64()
@@ -323,7 +313,7 @@ fn sync_embedding_cannot_publish_before_terminal_settlement() {
         .assert()
         .success();
     kio(&dir, seam, now)
-        .args(["adapter", "approve", "gemini_embedding_2", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
 
@@ -342,7 +332,7 @@ fn sync_embedding_cannot_publish_before_terminal_settlement() {
         .unwrap();
 
     let output = kio(&dir, seam, now)
-        .args(["index", "--online", "--realtime", "--json"])
+        .args(["index", "--realtime", "--json"])
         .output()
         .unwrap();
     assert!(
@@ -402,7 +392,7 @@ fn known_sync_result_publication_failure_recovers_without_resend() {
         .assert()
         .success();
     kio(&dir, seam, now)
-        .args(["adapter", "approve", "gemini_embedding_2", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
 
@@ -413,7 +403,7 @@ fn known_sync_result_publication_failure_recovers_without_resend() {
             "KIO_TEST_EMBEDDING_PUBLICATION_FAULT",
             "before_source_write",
         )
-        .args(["batch", "resume", "--online", "--realtime", "--json"])
+        .args(["batch", "resume", "--realtime", "--json"])
         .output()
         .unwrap();
     let published_objects = kio_core::cas::ObjectStore::new(dir.scope().join(".kio"))
@@ -451,7 +441,7 @@ fn known_sync_result_publication_failure_recovers_without_resend() {
     // If recovery tries a second POST, this seam fails. A staged result has
     // enough bytes and original binding to republish even without tasks.jsonl.
     let _ = kio(&dir, "network_error", "2026-09-08T00:01:00Z")
-        .args(["batch", "resume", "--online", "--realtime", "--json"])
+        .args(["batch", "resume", "--realtime", "--json"])
         .output()
         .unwrap();
     assert_eq!(
@@ -488,7 +478,7 @@ fn stale_known_sync_result_recovers_at_normal_index_entry_without_resend() {
         .assert()
         .success();
     kio(&dir, seam, now)
-        .args(["adapter", "approve", "gemini_embedding_2", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
 
@@ -507,7 +497,7 @@ fn stale_known_sync_result_recovers_at_normal_index_entry_without_resend() {
         .unwrap();
 
     let output = kio(&dir, seam, now)
-        .args(["index", "--online", "--realtime", "--json"])
+        .args(["index", "--realtime", "--json"])
         .output()
         .unwrap();
     assert!(
@@ -573,7 +563,7 @@ fn stale_known_sync_result_recovers_at_normal_index_entry_without_resend() {
     // Success + unchanged submission sequence/one successful charge below
     // demonstrate that recovery used the durable response instead.
     let recovered = kio(&dir, "network_error", restart_at)
-        .args(["index", "--online", "--realtime", "--json"])
+        .args(["index", "--realtime", "--json"])
         .output()
         .unwrap();
     assert!(
