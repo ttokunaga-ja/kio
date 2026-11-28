@@ -1,4 +1,5 @@
 //! Device-wide permission for new content and explicit scope/recipient secret consent.
+use crate::object_persistence::adapter_to_kio;
 use crate::private_state::{self, PrivateState};
 use crate::response::adapter::*;
 use crate::response::{CommandResponse, Completion, ResponseBody};
@@ -369,7 +370,7 @@ pub(crate) fn status(ctx: &crate::invocation::Invocation<'_>) -> Result<CommandR
                     role: role.as_str(),
                     tool_id: None,
                     peer_authenticated: None,
-                    hold_reason: Some(error.error_code().to_owned()),
+                    hold_reason: Some(adapter_to_kio(error).error_code().to_owned()),
                 });
             }
             continue;
@@ -395,7 +396,9 @@ pub(crate) fn status(ctx: &crate::invocation::Invocation<'_>) -> Result<CommandR
             )
         });
         let reason = match (ready, endpoint) {
-            (Err(error), _) | (_, Err(error)) => Some(error.error_code().to_owned()),
+            (Err(error), _) | (_, Err(error)) => {
+                Some(adapter_to_kio(error).error_code().to_owned())
+            }
             (Ok(()), Ok(endpoint))
                 if !on && !endpoint.as_deref().is_some_and(|url| exempt(role, url)) =>
             {
@@ -405,11 +408,11 @@ pub(crate) fn status(ctx: &crate::invocation::Invocation<'_>) -> Result<CommandR
                 .settings
                 .local_peer_trust_binding_for_url(&url)
                 .err()
-                .map(|error| error.error_code().to_owned()),
+                .map(|error| adapter_to_kio(error).error_code().to_owned()),
             (Ok(()), Ok(None)) => match ctx.settings.resolve_role_api_key(role.as_str()) {
                 Ok(Some(key)) if !key.is_empty() => None,
                 Ok(_) => Some("missing_credentials".to_owned()),
-                Err(error) => Some(error.error_code().to_owned()),
+                Err(error) => Some(adapter_to_kio(error).error_code().to_owned()),
             },
         };
         adapters.push(ConfiguredAdapterStatus {
