@@ -479,7 +479,7 @@ preview 内容:
 
 # 3. Search
 
-デフォルトは全 indexed scope を対象とし、mode は実効 `[search].default_mode` (既定 auto = hybrid → text fallback — [05-runtime.md §1](05-runtime.md)) に従う。scope の列挙・結果統合・部分失敗・cursor は [05-runtime.md §1.8](05-runtime.md) の multi-scope search 契約に従う。
+デフォルトは全 indexed scope を対象とし、mode は`auto` (hybrid → text fallback — [05-runtime.md §1](05-runtime.md)) に従う。scope の列挙・結果統合・部分失敗・cursor は [05-runtime.md §1.8](05-runtime.md) の multi-scope search 契約に従う。
 
 ```bash
 kio search "認証仕様"
@@ -493,18 +493,14 @@ kio search "..." --scope ./Research [--descendants]
 kio search "..." --all-scopes
 
 # モード
-kio search "..."              # 実効 [search].default_mode (既定 auto = hybrid → text fallback — 05 §1.8)
-kio search "..." --mode <auto|text|image|vector|hybrid>   # 当該実行の上書き。config の同名 enum と 1 対 1。
+kio search "..."              # 既定 auto (hybrid → text fallback — 05 §1.8)
+kio search "..." --mode <auto|text|image|vector|hybrid>   # 当該実行の検索モードを指定。
                               #   text   = text only
                               #   image  = 候補を画像に限定 (05 §1.1)。
                               #            text と対になる軸。ベクトル不可時は error
                               #   vector = vector only。失敗時は error
-                              #   hybrid = hybrid 強制。失敗時は fail_behavior 設定に従う
-                              # (承認なし (embedding_not_authorized)・--offline は対象外 — 通常は text
-                              #  fallback。明示 vector/image は error にする。
-                              #  embedding_in_flight は技術的失敗として対象。
-                              #  正本 05-runtime.md §1.1 consent gate)
-kio search "..." [--offline]   # HTTP query embedding の承認は 07 §3 に従う
+                              #   hybrid = hybrid を要求。vector が利用不能なら text に縮退
+kio search "..." [--offline]   # HTTP query embedding の送信条件は 07 §3 に従う
                                        # --offline は loopback を含む通信を止める。
                                        # native EG2 / in-process deterministic は利用できる。
                                        # cursor replay は cache vector を再利用するが current gate / cursor 検査は残る。
@@ -518,7 +514,7 @@ kio search "..." --include-deleted
 kio search "..." --since 7d
 
 # paging / 結果制御
-kio search "..." --limit 20 [--offset 20|--cursor <token>]
+kio search "..." --limit 20 [--cursor <token>]
 kio search "..." --json                 # 機械可読
 ```
 

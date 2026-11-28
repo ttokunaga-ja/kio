@@ -272,7 +272,7 @@ rrf_score = w_text/(k+text_rank) + w_vector/(k+vector_rank) + w_rerank/(k+rerank
 
 1. **`kio view` が view のパス + view-local span を返す** (§3.2) — 他の全部の前提
 2. **結果の文書単位集約** (§1.2) — `--limit` の意味が「チャンク N 件」から
-   「文書 N 件」に変わる。`--offset` / `--cursor` の境界も文書単位になる。
+   「文書 N 件」に変わる。`--cursor` の境界も文書単位になる。
    `max_per_raw_hash = 3` は意味が変わる (削除ではなく、変わったことを記録)
 3. **文書名の時点規則** (§2.1) と eval M3-2 の追随 (§2.3)
 4. **`--mode image`** (§4.2) — 中身 (§4.4) を先に決める

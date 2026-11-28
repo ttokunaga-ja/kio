@@ -1219,7 +1219,7 @@ fn exercise_unconsumed_device_config(operation: &str) {
     initialize_ledger();
     for bytes in [
         b"[budget]\nmonthly_usd_cap = -1.0\n".as_slice(),
-        b"[search]\ndefault_mode = 'invalid-unused-mode'\n".as_slice(),
+        b"[gc]\nunknown_key = true\n".as_slice(),
     ] {
         let root = fixture();
         let original = fs::read(root.path().join("note.md")).unwrap();
@@ -1360,7 +1360,7 @@ fn consumed_search_and_index_device_policy_stays_mandatory() {
         create_private_test_directory(&config);
     }
     let path = config.join("config.toml");
-    private_bytes(&path, b"[search]\ndefault_mode = 'invalid-consumed-mode'\n");
+    private_bytes(&path, b"[observability]\nretention_days = 0\n");
     let error = crate::execute(&context(root.path()), text_search()).unwrap_err();
     assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
     for invalid in [

@@ -525,7 +525,7 @@ END;
 
 `chunks_au` を `UPDATE OF text, heading_path` に限定するのは、association/publication relation の追記で FTS が再書き込みされるのを防ぐため。
 
-**Tokenizer**: デフォルト `trigram` (CJK 対応)。英文中心の場合のみ `unicode61 remove_diacritics 2` を選択可。`.kio/config.toml [search.fts]` で切替 (tokenizer は上記のとおり CREATE 文に固定で埋まるため、切替は FTS の再構築を伴う)。
+**Tokenizer**: 検索レプリカの FTS は CJK 対応の `trigram` 固定。
 
 ## 4.3 embeddings (sqlite-vec + metadata)
 

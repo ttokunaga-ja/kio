@@ -57,20 +57,13 @@ pub(crate) struct SearchableChunk {
 pub(crate) struct ParsedSearch {
     pub(crate) query: String,
     pub(crate) requested_mode: SearchMode,
-    /// R11-7: whether a `--text`/`--vector`/`--hybrid` flag set `requested_mode`
-    /// explicitly. When false, `[search].default_mode` supplies the mode instead.
-    pub(crate) explicit_mode: bool,
     pub(crate) scope: Option<PathBuf>,
     pub(crate) descendants: bool,
     pub(crate) all_scopes: bool,
     pub(crate) limit: u64,
-    pub(crate) offset: Option<u64>,
     pub(crate) cursor: Option<String>,
     pub(crate) time_selector_flags: TimeSelectorFlags,
-    /// Select remote processing for this invocation; a matching explicit
-    /// device grant remains required. Mutually exclusive with `offline`.
-    /// Prohibit external sends for this invocation regardless of approval.
-    /// Approved loopback and in-process execution remain eligible.
+    /// Prohibit network communication, including loopback, for this invocation.
     pub(crate) offline: bool,
 }
 
@@ -81,38 +74,12 @@ pub(crate) struct ResolvedMode {
     pub(crate) fallback: bool,
     pub(crate) fallback_reason: Option<String>,
     pub(crate) error_code: Option<String>,
-    /// PC3 / §R note-1 ruling (2026-07-22): `warnings[]` is the array form the
-    /// 05 §1.1 regnorm text specifies ("構造化 warning を...`warnings[]` へ出す")
-    /// — the pre-ruling singular `warning: Option<String>` field is retired.
-    /// Empty when `[search].fail_behavior = "warn"` did not fire (the silent
-    /// `fallback` default, or no fallback at all); MVP is pre-freeze so this is
-    /// a breaking `--json` shape change, not a compatibility shim.
-    pub(crate) warnings: Vec<String>,
-}
-
-/// R11-7: `[search].fail_behavior` (config.schema.json §search) — what an auto or
-/// `--hybrid` search does when no compatible vector backend is available.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SearchFailBehavior {
-    /// Default (05 §1.7): silently fall back to text.
-    Fallback,
-    /// Fall back to text but surface a `warnings[]` entry in the response.
-    Warn,
-    /// Hard error, identical to the explicit `--vector` path (KIO-E-SEARCH-VEC-*).
-    Error,
 }
 
 /// Vector backend availability across the searched scopes (the K4 embedding
 /// seam, now live). Resolved from the actual per-scope embedding state and query
 /// embedding availability (03 §7 / 05 §1.1).
 ///
-/// PC1 (05 §1.1 L25-36): variant order here mirrors the spec's 7-line
-/// resolution order, which is also judgment order — `resolve_search_mode`
-/// consults the first-listed condition that holds. `Offline` and
-/// `Unauthorized` are pulled out of the old single `Unavailable` bucket
-/// because PC2 gives them different `fail_behavior` semantics (never
-/// escalated to a hard error under `fail_behavior = "error"`, unlike every
-/// `Unavailable`/`Incompatible` reason).
 pub(crate) enum VectorAvailability {
     /// Every searched scope has a compatible embedding index and a query
     /// embedding is obtainable → hybrid is offered.
@@ -127,9 +94,7 @@ pub(crate) enum VectorAvailability {
     /// scopes disagree on embedding profile (03 §7 / 05 §1.8(5)) → text
     /// fallback + fallback_reason (KIO-E-SEARCH-VEC-INCOMPAT-001).
     Incompatible,
-    /// PC1 line (c) / PC4/PC6: no participating scope satisfies the exact
-    /// device+scope send grant (05 §1.1 — an OR across scopes). `--online`
-    /// selects an online adapter but never creates that grant.
+    /// The current device send state or scope policy does not permit the query.
     /// KIO-E-SEARCH-VEC-UNAUTHORIZED-001.
     Unauthorized,
     /// PC1 lines (d)-(f): a technical, transient/structural unavailability —
@@ -141,9 +106,7 @@ pub(crate) enum VectorAvailability {
     /// `embedding_in_flight` (04 §5.4 §H / CL54: another process already
     /// holds a live claim on this exact query's device row — page 1 only) or
     /// `embedding_contract_violation` (PC7 — the adapter response failed its
-    /// 07 §5.3 acceptance check). PC2: unlike `Offline`/`Unauthorized`, ALL of
-    /// these (including `Incompatible` above) are subject to `fail_behavior`
-    /// for auto/`--hybrid`.
+    /// 07 §5.3 acceptance check).
     Unavailable {
         reason: &'static str,
     },
@@ -257,8 +220,8 @@ pub(crate) fn replica_image_embedding_state(
 /// blocked by offline external-network posture; the endpoint is configured;
 /// every searched scope has a
 /// compatible embedding index (03 §7, cross-scope inconsistency also counts
-/// as incompatible per 05 §1.8(5)); the send consent gate is satisfied
-/// (PC4 — OR across scopes, computed by the caller via
+/// as incompatible per 05 §1.8); a participating scope satisfies the
+/// send conditions (computed by the caller via
 /// `embedding_opt_in_for_scopes`); AND a query embedding is obtainable.
 pub(crate) fn resolve_vector_availability(
     requested: SearchMode,
@@ -303,8 +266,7 @@ pub(crate) fn resolve_vector_availability(
         matches!(requested, SearchMode::Vector | SearchMode::Image)
             && any_compatible
             && (any_incompatible || any_absent);
-    // PC1 line (b): profile incompatibility precedes the PC1 line (c) consent
-    // check below (an incompatible scope's approval state is moot).
+    // Profile incompatibility takes precedence over the send conditions.
     if (any_incompatible || (any_compatible && any_absent)) && !vector_explicit_partial_compat {
         VectorAvailability::Incompatible
     } else if !any_compatible {
@@ -312,10 +274,6 @@ pub(crate) fn resolve_vector_availability(
             reason: "embedding_index_missing",
         }
     } else if !embedding_opt_in {
-        // PC1 line (c) / PC4/PC6: a compatible index exists, but sending the
-        // query embedding needs the OR-across-scopes send consent gate (07
-        // §3). Without it, offer text, never a send — this is a user-consent
-        // gap, not a technical failure (PC2).
         VectorAvailability::Unauthorized
     } else if !query_embeddable {
         VectorAvailability::Unavailable {
@@ -329,52 +287,29 @@ pub(crate) fn resolve_vector_availability(
 pub(crate) fn resolve_search_mode(
     requested: SearchMode,
     vector: &VectorAvailability,
-    fail_behavior: SearchFailBehavior,
 ) -> Result<ResolvedMode> {
     let vector_ok = matches!(vector, VectorAvailability::Available);
-    // PC2: whether this cause is subject to `fail_behavior` at all for
-    // auto/`--hybrid`. `Offline` and `Unauthorized` are user-intent
-    // degradations ("ユーザー意思由来の text fallback は fail_behavior の対象外
-    // である") — always a silent text fallback for auto/`--hybrid`, never
-    // escalated to a hard error by `fail_behavior = "error"`. Every other
-    // cause (`Incompatible`, and every `Unavailable` reason including
-    // `embedding_in_flight`/`embedding_contract_violation`) is a technical
-    // failure and IS governed by `fail_behavior`.
-    let (reason, error_code, user_intent) = match vector {
+    let (reason, error_code) = match vector {
         VectorAvailability::NativeUnavailable(error) => (
             Some(error.reason().to_owned()),
             Some(error.public_error().0.to_owned()),
-            false,
         ),
-        VectorAvailability::Available => (None, None, false),
-        VectorAvailability::Offline => (Some("offline".to_owned()), None, true),
+        VectorAvailability::Available => (None, None),
+        VectorAvailability::Offline => (Some("offline".to_owned()), None),
         VectorAvailability::Unauthorized => (
             Some("embedding_not_authorized".to_owned()),
             Some("KIO-E-SEARCH-VEC-UNAUTHORIZED-001".to_owned()),
-            true,
         ),
         VectorAvailability::Incompatible => (
             Some("embedding_profile_incompatible".to_owned()),
             Some("KIO-E-SEARCH-VEC-INCOMPAT-001".to_owned()),
-            false,
         ),
         VectorAvailability::Unavailable { reason } => (
             Some((*reason).to_owned()),
             Some("KIO-E-SEARCH-VEC-UNAVAIL-001".to_owned()),
-            false,
         ),
     };
-    // The hard-error envelope shared by explicit `--vector` and R11-7's
-    // `fail_behavior = "error"` (same error_code taxonomy, 03 §7 / 05 §1.2).
-    // `--vector` explicit errors unconditionally for EVERY non-Available cause
-    // (05 §1.2), including offline/unauthorized — only auto/`--hybrid` treat
-    // those two as immune to escalation.
     let vector_unavailable_error = || {
-        // R23-14(a) (05 §1.8 L425 / 06 §7 L330 "INCOMPAT → exit 8"): an
-        // incompatible embedding profile is `IncompatibleProfile` (8) even
-        // through this shared hard-error envelope -- every other cause here
-        // (UNAVAIL / UNAUTHORIZED reached via `fail_behavior = "error"`)
-        // keeps the generic exit 1.
         let exit = match vector {
             VectorAvailability::NativeUnavailable(error) => error.public_error().1,
             VectorAvailability::Incompatible => ExitCode::IncompatibleProfile,
@@ -396,7 +331,6 @@ pub(crate) fn resolve_search_mode(
             fallback: false,
             fallback_reason: None,
             error_code: None,
-            warnings: Vec::new(),
         }),
         SearchMode::Vector | SearchMode::Image => {
             if vector_ok {
@@ -406,7 +340,6 @@ pub(crate) fn resolve_search_mode(
                     fallback: false,
                     fallback_reason: None,
                     error_code: None,
-                    warnings: Vec::new(),
                 })
             } else {
                 // --vector with no usable vector backend is a hard error (05 §1.2);
@@ -422,54 +355,15 @@ pub(crate) fn resolve_search_mode(
                     fallback: false,
                     fallback_reason: None,
                     error_code: None,
-                    warnings: Vec::new(),
                 })
-            } else if user_intent {
-                // PC2: offline/unauthorized always silently fall back for
-                // auto/--hybrid, regardless of fail_behavior.
+            } else {
                 Ok(ResolvedMode {
                     requested,
                     resolved: SearchMode::Text,
                     fallback: true,
                     fallback_reason: reason,
                     error_code,
-                    warnings: Vec::new(),
                 })
-            } else {
-                // R11-7: auto / --hybrid vector-unavailable behavior for every
-                // TECHNICAL cause is governed by `[search].fail_behavior`
-                // (default = silent text fallback).
-                match fail_behavior {
-                    // The user asked for vectors and declared "error on failure" — make
-                    // it the same hard error the explicit --vector path already returns,
-                    // instead of a silent exit-0 text result.
-                    SearchFailBehavior::Error => Err(vector_unavailable_error()),
-                    // Fall back to text but surface a loud warnings[] entry (PC3 / §R
-                    // note-1 ruling: array, not a singular field).
-                    SearchFailBehavior::Warn => {
-                        let warning = format!(
-                            "vector search unavailable ({}); fell back to text",
-                            reason.as_deref().unwrap_or("unknown")
-                        );
-                        Ok(ResolvedMode {
-                            requested,
-                            resolved: SearchMode::Text,
-                            fallback: true,
-                            fallback_reason: reason,
-                            error_code,
-                            warnings: vec![warning],
-                        })
-                    }
-                    // Default: silent text fallback (05 §1.7), warnings[] stays empty.
-                    SearchFailBehavior::Fallback => Ok(ResolvedMode {
-                        requested,
-                        resolved: SearchMode::Text,
-                        fallback: true,
-                        fallback_reason: reason,
-                        error_code,
-                        warnings: Vec::new(),
-                    }),
-                }
             }
         }
     }

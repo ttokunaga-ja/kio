@@ -172,10 +172,6 @@ fn the_captures_disagree_about_how_a_page_ends() {
 /// one side only -- nothing here shows what a real figure just under it would
 /// look like, and nothing here would notice if one existed.
 ///
-/// The gap is known and cheap to live with: `[search]
-/// related_images_min_area_ratio` is one line and needs no reindex. It is not
-/// closed by widening this test.
-///
 /// The constant is repeated rather than imported because `kio-cli` depends on
 /// this crate and not the other way round. Changing one without the other is
 /// exactly what this test exists to catch.
