@@ -7,7 +7,6 @@ use kio_core::control::ControlHandle;
 mod cancel;
 
 use super::binding_for_repo;
-use crate::grants::PrivateGrantStore;
 use crate::object_persistence::index_to_kio;
 use crate::response::CommandResponse;
 use kio_core::management::{
@@ -365,25 +364,6 @@ fn finish_retirement(
         &journal.basename,
         &journal.enrollment,
     )?;
-    if PrivateGrantStore::open_readonly(
-        &crate::approvals::store_path(store.control()),
-        &crate::settings::data_home(store.control()),
-        store.control(),
-    )?
-    .is_some()
-    {
-        PrivateGrantStore::open_or_create(
-            &crate::approvals::store_path(store.control()),
-            &crate::settings::data_home(store.control()),
-            store.control(),
-        )?
-        .revoke_scope_instance(
-            &journal.enrollment.scope_id,
-            &parent.canonical_root().join(&journal.basename),
-            &journal.enrollment.directory_identity,
-            store.control().now_utc_seconds(),
-        )?;
-    }
     let registry_path = kio_index::registry::default_registry_path_with_control(store.control())
         .map_err(index_to_kio)?;
     match kio_index::registry::RegistryDb::open_read_only_with_control(

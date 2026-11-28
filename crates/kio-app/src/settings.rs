@@ -314,10 +314,10 @@ fn validate_device_config_path(path: &Path, usage: DeviceConfigUse<'_>) -> Resul
         } else if let Some(policy) = adapter.get_mut("policy").and_then(Value::as_object_mut) {
             // Remove only known, unconsumed keys. Unknown keys in a selected
             // policy container remain visible to the closed schema.
-            for key in ["allow_network", "max_input_bytes", "offline_api"] {
+            for key in ["max_input_bytes", "offline_api"] {
                 let selected = match usage {
                     DeviceConfigUse::Input => key == "max_input_bytes",
-                    DeviceConfigUse::Transport(mode) => key == "allow_network" || key == mode,
+                    DeviceConfigUse::Transport(mode) => key == mode,
                     _ => false,
                 };
                 if !selected {

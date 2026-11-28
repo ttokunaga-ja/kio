@@ -35,10 +35,7 @@ use assert_cmd::Command;
 use kio_adapter::bbox_annotation::mistral_markdownize_profile;
 use kio_adapter::identity::tool_profile_hash;
 use kio_adapter::tool_lock::{canonical_tool_lock_value, tool_lock_hash};
-use kio_core::scope::{
-    Repository, network_approvals_initialized, publish_network_approval, revoke_network_approval,
-    tier_a_template_text, write_network_approval_pending,
-};
+use kio_core::scope::tier_a_template_text;
 use kio_index::registry::{RegistryDb, RegistryEntry};
 use kio_pipeline::scan::TIER_B_NEEDLES;
 use serde_json::{Value, json};
@@ -180,12 +177,7 @@ fn run_markdownize_seam(
 }
 
 fn approve_markdownize(dir: &TempDir, seam: &str) -> Value {
-    run_markdownize_seam(
-        dir,
-        seam,
-        None,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    )
+    run_markdownize_seam(dir, seam, None, &["adapter", "external-send", "on"])
 }
 
 /// The embedding-seam analog of [`run_markdownize_seam`] (QA3's embedding twin).
@@ -200,12 +192,7 @@ fn run_embedding_seam(dir: &TempDir, seam: &str, fixed_now: Option<&str>, args: 
 }
 
 fn approve_embedding(dir: &TempDir, seam: &str) -> Value {
-    run_embedding_seam(
-        dir,
-        seam,
-        None,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    )
+    run_embedding_seam(dir, seam, None, &["adapter", "external-send", "on"])
 }
 
 /// The online-OCR markdownize task — distinguished from the LOCAL deterministic
@@ -678,10 +665,7 @@ fn qa19_tools_toml_pricing_example_is_accepted() {
          [markdown.mistral_ocr_markdownize.pricing]\npages = 0.004\n",
     )
     .unwrap();
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    );
+    json_success(&dir, &["adapter", "external-send", "on"]);
 }
 
 /// QA19: an unknown pricing kind is a config schema error, not a silently
@@ -699,11 +683,7 @@ fn qa19_tools_toml_pricing_unknown_kind_is_a_schema_error() {
          [markdown.mistral_ocr_markdownize.pricing]\nbogus_kind = 0.01\n",
     )
     .unwrap();
-    let err = json_failure(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        2,
-    );
+    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
     assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 }
 
@@ -942,325 +922,7 @@ fn fake_pdf(pages: &[&str]) -> String {
     out
 }
 
-/// The SCOPE-local `.kio/config.toml` carries the persistent policy half of
-/// the network gate. It is necessary but never sufficient: a matching,
-/// explicit approval record is also required.
-fn write_scope_allow_network_true(dir: &TempDir) {
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\nallow_network = true\n",
-    )
-    .unwrap();
-}
-
-/// QA21: setting `allow_network = true` alone never materializes consent.
-/// A non-approval index invocation is read-only with respect to the portable
-/// policy and approval state; the existing explicit `--approve` flow is the
-/// positive control that creates the active record.
-#[test]
-fn qa21_config_only_requires_explicit_approval_and_read_gate_is_immutable() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    init(&dir);
-    // `--yes` records a local scan grant. Establish it before capturing the
-    // external-consent state, then exercise the read gate without an approval
-    // flag so whole-state equality has a precise meaning.
-    json_success(&dir, &["index", "--yes"]);
-    write_scope_allow_network_true(&dir);
-    let scope_path = dir.path().join(".kio/scope.json");
-    let config_path = dir.path().join(".kio/config.toml");
-    let before_scope = fs::read(&scope_path).unwrap();
-    let before_config = fs::read(&config_path).unwrap();
-
-    let output = json_success(&dir, &["index"]);
-    assert_eq!(
-        output["network_opt_in"], false,
-        "policy alone must not create or activate consent: {output}"
-    );
-    assert_eq!(fs::read(&scope_path).unwrap(), before_scope);
-    assert_eq!(fs::read(&config_path).unwrap(), before_config);
-    assert!(
-        scope_json(&dir).get("approvals").is_none(),
-        "read-only policy evaluation must not materialize an approval"
-    );
-
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    );
-    let explicit = json_success(&dir, &["index"]);
-    assert_eq!(explicit["network_opt_in"], true, "{explicit}");
-    let scope = scope_json(&dir);
-    let approvals = scope["approvals"]
-        .as_array()
-        .expect("approvals[] must exist after explicit approval");
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0]["status"], "active");
-    assert_eq!(approvals[0]["approval_method"], "approve");
-    assert_eq!(approvals[0]["execution_mode"], "online_api");
-    assert_eq!(approvals[0]["scope_id"], scope["scope_id"]);
-    assert_eq!(scope["approvals_initialized"], true);
-}
-
-/// QA22 (docs/07-adapter-spec.md §3, 10 §11.3): the
-/// persistent approval record is stored in `.kio/scope.json`'s
-/// `approvals[]` — not a device-global file — with the full required-field
-/// row shape (scope_id / tool_id / execution_mode / tool_profile_hash /
-/// approved_at / approval_method / status). This is also QA23/24's field
-/// -shape enabler: the same row carries what a profile-change invalidation
-/// check and a single-Adapter revoke both need.
-#[test]
-fn qa22_approval_row_is_stored_in_scope_json_approvals_not_a_device_global_file() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    init(&dir);
-    assert!(
-        scope_json(&dir).get("approvals").is_none(),
-        "no approvals[] before any approve"
-    );
-
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    );
-    json_success(&dir, &["index"]);
-    let scope = scope_json(&dir);
-    let approvals = scope["approvals"]
-        .as_array()
-        .expect("approvals[] must exist after --approve");
-    assert_eq!(
-        approvals.len(),
-        1,
-        "exactly one online tool (markdownize) is active in this hermetic harness: {approvals:?}"
-    );
-    let row = &approvals[0];
-    for field in [
-        "scope_id",
-        "tool_id",
-        "execution_mode",
-        "tool_profile_hash",
-        "approved_at",
-        "approval_method",
-        "status",
-    ] {
-        assert!(
-            row.get(field).is_some(),
-            "approvals[] row missing {field}: {row}"
-        );
-    }
-    assert_eq!(row["scope_id"], scope["scope_id"]);
-    assert_eq!(row["execution_mode"], "online_api");
-    assert_eq!(row["status"], "active");
-    assert_eq!(row["approval_method"], "approve");
-}
-
-// ===========================================================================
-// §H `kio adapter revoke` (U80, QA25/26/27)
-// ===========================================================================
-
-/// QA25 (docs/07-adapter-spec.md §3): `kio adapter
-/// revoke <tool_id>` with nothing ever approved is an idempotent success
-/// (exit 0, "no_target") that does NOT write the `approvals_initialized`
-/// marker — a no-op revoke must not alter portable consent state.
-#[test]
-fn qa25_revoke_with_nothing_approved_is_idempotent_no_target() {
-    let dir = canonical_tempdir();
-    init(&dir);
-    let output = json_success(&dir, &["adapter", "revoke", "some_tool_id"]);
-    assert_eq!(output["status"], "no_target");
-    let scope = scope_json(&dir);
-    assert!(
-        scope.get("approvals_initialized").is_none(),
-        "a no-op revoke must not write the marker: {scope}"
-    );
-}
-
-/// QA24/25: revoking a specific approved tool_id flips ONLY that row to
-/// `status=revoked` (+ `revoked_at`) — the row is never deleted (audit
-/// preservation).
-#[test]
-fn qa25_revoke_single_tool_id_flips_status_without_deleting_row() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    init(&dir);
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    );
-    json_success(&dir, &["index"]);
-    let tool_id = scope_json(&dir)["approvals"][0]["tool_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    let output = json_success(&dir, &["adapter", "revoke", &tool_id]);
-    assert_eq!(output["status"], "revoked");
-    assert_eq!(output["revoked_tool_ids"], json!([tool_id]));
-    let scope = scope_json(&dir);
-    let approvals = scope["approvals"].as_array().unwrap();
-    assert_eq!(
-        approvals.len(),
-        1,
-        "the row must not be deleted: {approvals:?}"
-    );
-    assert_eq!(approvals[0]["status"], "revoked");
-    assert!(approvals[0].get("revoked_at").is_some());
-
-    // Idempotent: revoking the already-revoked tool_id again is a no-op
-    // that reports no_target (its status is no longer `active`).
-    let second = json_success(&dir, &["adapter", "revoke", &tool_id]);
-    assert_eq!(second["status"], "no_target");
-}
-
-/// QA25: `--all` revokes every currently-active row without touching
-/// `.kio/config.toml`'s `allow_network` boolean kill switch AT ALL — that
-/// remains `kio index --revoke-network`'s job specifically (07 §3 L206-211:
-/// "boolean の false 化は kill switch 操作...側の責務 — 自動整合はしな
-/// い"). A pre-existing, unrelated `allow_network = true` left in the file
-/// (e.g. by an older `kio` version, or a hand-edit) is byte-for-byte
-/// preserved by `--all`.
-#[test]
-fn qa25_revoke_all_revokes_every_row_without_touching_allow_network_boolean() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    init(&dir);
-    json_success(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    );
-    json_success(&dir, &["index"]);
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\nallow_network = true\n",
-    )
-    .unwrap();
-    let before_config = fs::read_to_string(dir.path().join(".kio/config.toml")).unwrap();
-
-    let output = json_success(&dir, &["adapter", "revoke", "--all"]);
-    assert_eq!(output["status"], "revoked");
-    let scope = scope_json(&dir);
-    let approvals = scope["approvals"].as_array().unwrap();
-    assert!(!approvals.is_empty());
-    for row in approvals {
-        assert_eq!(row["status"], "revoked", "every row must be revoked: {row}");
-    }
-    let after_config = fs::read_to_string(dir.path().join(".kio/config.toml")).unwrap();
-    assert_eq!(
-        before_config, after_config,
-        "revoke --all must not touch config.toml at all (the boolean kill switch is a separate command's job)"
-    );
-}
-
-/// QA25: exactly one of `<tool_id>` or `--all` is required (usage error
-/// otherwise).
-#[test]
-fn qa25_revoke_requires_tool_id_or_all() {
-    let dir = canonical_tempdir();
-    init(&dir);
-    let err = json_failure(&dir, &["adapter", "revoke"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-USAGE-001");
-}
-
-/// QA26 (docs/07-adapter-spec.md §3): a concurrent
-/// `kio adapter revoke` that removes `approval_pending` between an
-/// approval's step (0) (pending write) and its step (2) (publish) makes the
-/// publish detect the CAS mismatch and return
-/// `KIO-E-ADAPTER-APPROVAL-CONFLICT-001` (exit 5) instead of silently
-/// publishing a stale intent. Exercised at the library level
-/// (`kio_core::scope`) since true cross-process interleaving cannot be
-/// driven deterministically through the CLI.
-#[test]
-fn qa26_publish_detects_concurrent_revoke_removing_the_pending() {
-    let dir = canonical_tempdir();
-    let repo = Repository::init(dir.path()).unwrap();
-    let scope_id = repo.scope_identity().unwrap().scope_id;
-    let tool_id = "mistral_ocr_markdownize";
-    let pending = json!({
-        "scope_id": scope_id,
-        "tool_id": tool_id,
-        "execution_mode": "online_api",
-        "tool_profile_hash": format!("sha256:{}", "a".repeat(64)),
-        "approved_at": "2026-07-22T00:00:00Z",
-        "approval_method": "approve",
-    });
-    write_network_approval_pending(repo.kio_dir(), pending.clone()).unwrap();
-
-    // Simulate the concurrent `kio adapter revoke <tool_id>` landing between
-    // this in-flight approval's step (0) and step (2).
-    let revoke_outcome =
-        revoke_network_approval(repo.kio_dir(), Some(tool_id), "2026-07-22T00:00:01Z").unwrap();
-    assert!(revoke_outcome.pending_removed);
-
-    let row = json!({
-        "scope_id": scope_id,
-        "tool_id": tool_id,
-        "execution_mode": "online_api",
-        "tool_profile_hash": format!("sha256:{}", "a".repeat(64)),
-        "approved_at": "2026-07-22T00:00:00Z",
-        "approval_method": "approve",
-        "status": "active",
-    });
-    let error = publish_network_approval(repo.kio_dir(), row, Some(&pending)).unwrap_err();
-    assert_eq!(error.error_code(), "KIO-E-ADAPTER-APPROVAL-CONFLICT-001");
-    assert_eq!(error.exit_code().code(), 5);
-}
-
-/// QA27 (docs/07-adapter-spec.md §3): `kio adapter
-/// revoke <tool_id>` removes a matching `approval_pending` regardless of
-/// whether its `execution_mode`/`tool_profile_hash` are STALE (left behind
-/// under a profile that has since changed) — matched by `(scope_id,
-/// tool_id)` only, per 07 §3's explicit "4 組一致に限ると...pending を取り
-/// 逃し" rationale — and, since this actually changed something, sets the
-/// `approvals_initialized` marker in the same write.
-#[test]
-fn qa27_revoke_removes_stale_profile_pending_and_sets_marker() {
-    let dir = canonical_tempdir();
-    let repo = Repository::init(dir.path()).unwrap();
-    let scope_id = repo.scope_identity().unwrap().scope_id;
-    let tool_id = "mistral_ocr_markdownize";
-    // A pending left behind under an OLD profile (e.g. bbox_annotation was
-    // toggled after this pending was written, changing tool_profile_hash) —
-    // deliberately NOT the profile a fresh approval would compute today.
-    let stale_pending = json!({
-        "scope_id": scope_id,
-        "tool_id": tool_id,
-        "execution_mode": "online_api",
-        "tool_profile_hash": format!("sha256:{}", "0".repeat(64)),
-        "approved_at": "2026-07-01T00:00:00Z",
-        "approval_method": "approve",
-    });
-    write_network_approval_pending(repo.kio_dir(), stale_pending).unwrap();
-    assert!(!network_approvals_initialized(repo.kio_dir()).unwrap());
-
-    let outcome =
-        revoke_network_approval(repo.kio_dir(), Some(tool_id), "2026-07-22T00:00:00Z").unwrap();
-    assert!(
-        outcome.pending_removed,
-        "revoke must remove the pending despite its stale profile"
-    );
-    assert!(outcome.marker_written);
-    assert!(network_approvals_initialized(repo.kio_dir()).unwrap());
-}
-
-// ===========================================================================
-// §I `--online`/`--offline` wiring for repair/batch resume/retry/reindex
-// (U81, QA29/30/31)
-// ===========================================================================
-
-/// Shared QA29/30/31 fixture: a scope with exactly one chunk whose Embedding
-/// task is Pending-but-approved — the embedding Adapter is "active" (mock,
-/// no real credentials needed) and its `approvals[]` row is `active`, but
-/// its `tool_profile_hash` has since gone STALE (simulating a profile
-/// change after approval, QA23) — the row still exists (matched by
-/// `tool_id` alone), so the steady-state exact-match gate
-/// (`persistent_network_allowed_for_kio_dir`) is closed, but `--online`'s
-/// one-shot fallback (`kio_core::scope::network_approval_row_present` —
-/// tool_id presence only, profile unchecked) can still recover it for one
-/// send. This isolates QA29/30/31's `--online` wiring from the steady-state
-/// AND-gate this file's QA21 covers separately (a revoke, the OTHER way the
-/// steady-state gate can close, would ALSO block `--online` itself per
-/// QA28's regression lock — so revoke cannot be used to build this
-/// fixture).
+/// A queued task on a device that permits external sends.
 fn setup_pending_mock_embedding_scope() -> TempDir {
     let dir = canonical_tempdir();
     fs::write(
@@ -1282,26 +944,12 @@ fn setup_pending_mock_embedding_scope() -> TempDir {
         .assert()
         .success();
     kio(&dir, &["ledger", "init"]).assert().success();
-    // Explicit adapter approvals establish the paired device grants; offline
-    // indexing then leaves the embedding task enqueued-but-Pending.
-    mock_embed_command(&dir, &["adapter", "approve", "gemini_embedding_2", "--yes"])
+    mock_embed_command(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
-    mock_embed_command(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    )
-    .assert()
-    .success();
     mock_embed_command(&dir, &["index", "--offline"])
         .assert()
         .success();
-    let scope = scope_json(&dir);
-    let approvals = scope["approvals"].as_array().expect("approvals[]");
-    assert!(
-        approvals.len() >= 2,
-        "expected markdownize + mock embedding rows: {approvals:?}"
-    );
     let baseline = mock_embed_json(&dir, &["status"]);
     assert!(
         baseline["tasks"]
@@ -1334,7 +982,7 @@ fn mock_embed_json(dir: &TempDir, args: &[&str]) -> Value {
 }
 
 /// QA29 (docs/06-cli-spec.md §1,
-/// 07-adapter-spec.md §3 L220-222): `kio repair rebuild-db --online`
+/// 07-adapter-spec.md §3 L220-222): `kio repair rebuild-db`
 /// drives the post-rebuild enrichment pass's `--online` fallback — the
 /// previously hard-coded `embedding_online_allowed(&repo, false, false,
 /// false)` call — instead of failing as an unknown flag or being silently
@@ -1343,15 +991,15 @@ fn mock_embed_json(dir: &TempDir, args: &[&str]) -> Value {
 fn qa29_repair_rebuild_db_online_reaches_the_post_rebuild_enrichment() {
     let dir = setup_pending_mock_embedding_scope();
 
-    // Without --online, the gate stays closed (key loss) and rebuild-db's
+    // Without, the gate stays closed (key loss) and rebuild-db's
     // enrichment pass sends nothing.
     let without_online = mock_embed_json(&dir, &["repair", "rebuild-db", "--offline"]);
     assert_eq!(
         without_online["embedding_tasks_executed"], 0,
-        "no --online: nothing should send: {without_online}"
+        "no: nothing should send: {without_online}"
     );
 
-    let with_online = mock_embed_json(&dir, &["repair", "rebuild-db", "--online"]);
+    let with_online = mock_embed_json(&dir, &["repair", "rebuild-db"]);
     assert_eq!(
         with_online["embedding_tasks_executed"], 1,
         "--online must reach the enrichment pass and send the pending task: {with_online}"
@@ -1359,8 +1007,8 @@ fn qa29_repair_rebuild_db_online_reaches_the_post_rebuild_enrichment() {
 }
 
 /// QA30 (docs/06-cli-spec.md §1,
-/// 07-adapter-spec.md §3 L220-222): `kio batch resume --online` and `kio
-/// batch retry --online` both drive `execute_pending_tasks`'s embedding
+/// 07-adapter-spec.md §3 L220-222): `kio batch resume` and `kio
+/// batch retry` both drive `execute_pending_tasks`'s embedding
 /// enrichment pass — the previously hard-coded
 /// `embedding_online_allowed(repo, false, false, false)` call.
 #[test]
@@ -1370,17 +1018,17 @@ fn qa30_batch_resume_online_reaches_the_embedding_enrichment_pass() {
     let without_online = mock_embed_json(&dir, &["batch", "resume", "--offline"]);
     assert_eq!(
         without_online["tasks_executed"], 0,
-        "no --online: nothing should send: {without_online}"
+        "no: nothing should send: {without_online}"
     );
 
-    let with_online = mock_embed_json(&dir, &["batch", "resume", "--online"]);
+    let with_online = mock_embed_json(&dir, &["batch", "resume"]);
     assert_eq!(
         with_online["tasks_executed"], 1,
         "--online must reach execute_pending_tasks's enrichment pass: {with_online}"
     );
 }
 
-/// QA30: `kio batch retry --online` is accepted and reaches the same
+/// QA30: `kio batch retry` is accepted and reaches the same
 /// enrichment pass (the Pending task from the shared fixture is due
 /// immediately, so a plain retry scan picks it up the same way resume's
 /// does).
@@ -1388,34 +1036,23 @@ fn qa30_batch_resume_online_reaches_the_embedding_enrichment_pass() {
 fn qa30_batch_retry_online_reaches_the_embedding_enrichment_pass() {
     let dir = setup_pending_mock_embedding_scope();
 
-    let with_online = mock_embed_json(&dir, &["batch", "retry", "--online"]);
+    let with_online = mock_embed_json(&dir, &["batch", "retry"]);
     assert_eq!(
         with_online["tasks_executed"], 1,
         "--online must reach execute_pending_tasks's enrichment pass via retry too: {with_online}"
     );
 }
 
-/// QA30: `--online`/`--offline` remain mutually exclusive on `batch resume`
-/// (matching `kio index`'s existing validation), not silently accepted
-/// together.
-#[test]
-fn qa30_batch_resume_online_and_offline_are_mutually_exclusive() {
-    let dir = canonical_tempdir();
-    init(&dir);
-    let err = json_failure(&dir, &["batch", "resume", "--online", "--offline"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-USAGE-001");
-}
-
 /// QA31 (docs/06-cli-spec.md §1,
-/// 07-adapter-spec.md §3 L220-222): `kio reindex --force --online` drives
+/// 07-adapter-spec.md §3 L220-222): `kio reindex --force` drives
 /// the re-normalized generation's embedding enrichment — the previously
 /// hard-coded `embedding_online_allowed(&repo, false, false, false)` call
 /// on the `--force` path.
 #[test]
 fn qa31_reindex_force_online_reaches_the_embedding_enrichment_pass() {
     // `--force` is not idempotent (it always advances to a brand-new
-    // normalized generation, docs/06 §1), so the "without --online" and
-    // "with --online" comparisons each need their OWN fresh fixture —
+    // normalized generation, docs/06 §1), so the "without" and
+    // "with" comparisons each need their OWN fresh fixture —
     // calling `--force` twice on the same scope would leave two separate
     // generations' worth of Pending embedding tasks for the second call to
     // pick up, confounding the count.
@@ -1426,11 +1063,11 @@ fn qa31_reindex_force_online_reaches_the_embedding_enrichment_pass() {
     );
     assert_eq!(
         without_online["embedding_tasks_executed"], 0,
-        "no --online: nothing should send: {without_online}"
+        "no: nothing should send: {without_online}"
     );
 
     let dir_with = setup_pending_mock_embedding_scope();
-    let with_online = mock_embed_json(&dir_with, &["reindex", "--regenerate", "--yes", "--online"]);
+    let with_online = mock_embed_json(&dir_with, &["reindex", "--regenerate", "--yes"]);
     let executed = with_online["embedding_tasks_executed"]
         .as_u64()
         .expect("embedding_tasks_executed must be a number");
@@ -1456,6 +1093,6 @@ fn qa31_reindex_at_online_flag_is_accepted_not_a_usage_error() {
         .to_owned();
     // Prior to QA31, `--online` here was an "unknown reindex flag" usage
     // error (exit 2) — this must now succeed.
-    let output = json_success(&dir, &["reindex", "--at", &head_commit, "--online"]);
+    let output = json_success(&dir, &["reindex", "--at", &head_commit]);
     assert_eq!(output["status"], "reindexed");
 }

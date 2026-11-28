@@ -78,7 +78,7 @@ impl Fixture {
         // and the offline assertions must prove that it creates no *new* rows.
         fixture.ok(&["ledger", "init"]);
         fixture.ok_with_env(
-            &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
+            &["adapter", "external-send", "on"],
             &[("KIO_TEST_MISTRAL_OCR", "mock")],
         );
         fixture.ok_with_env(&["index"], &[("KIO_TEST_MISTRAL_OCR", "mock")]);

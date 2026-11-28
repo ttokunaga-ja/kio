@@ -140,7 +140,7 @@ pub fn batch_input_line(custom_id: &str, body: &serde_json::Value) -> String {
 /// `bbox_annotation` attaches the same A.2 `bbox_annotation_format` value
 /// the sync lane sends — bbox-enabled tasks MUST stay on the batch lane
 /// (2026-07-23 ruling: OCR spending is batch-only), and bbox defaults to ON
-/// (`effective_bbox_annotation_policy`), so the batch body has to carry it.
+/// internally, so the batch body has to carry it.
 #[must_use]
 pub fn ocr_batch_body(
     media_type: &str,

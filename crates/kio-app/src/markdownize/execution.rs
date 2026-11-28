@@ -1015,10 +1015,10 @@ fn request_offline_markdownize_task(
     // lease. Durable result-ready replay never enters this request function.
     // Retain it through adapter construction and the complete response.
     let _endpoint_lease = if execution == LocalOcrExecution::Real {
-        crate::approvals::endpoint_dispatch_lease(
+        crate::external_send::endpoint_dispatch_lease(
             adapter_settings,
             repo,
-            crate::approvals::AdapterRole::Markdown,
+            crate::external_send::AdapterRole::Markdown,
             &profile.adapter_id,
             &profile.tool_profile_hash,
             classify_secret(&task.input_path).is_some(),
@@ -1090,7 +1090,7 @@ pub(crate) fn execute_online_markdownize_task(
         converted_pdf,
     } = prepared_input;
     // R14-2: an online markdownize task is always deferred — one pass enqueues it and
-    // a later `batch resume` / `index --online` executes it — so the file may have been
+    // a later `batch resume` / `index` executes it — so the file may have been
     // edited in between. Executing a stale task reads the CURRENT bytes yet persists
     // them under the enqueue-time `input_hash` (identity = raw_hash), i.e. it stores v2
     // content under v1 identity. That breaks the content-addressing invariant, is

@@ -18,7 +18,7 @@ OS 通知、起動時照合、既定 300 秒ごとの完全照合を、手動 `i
 空の子・孫フォルダも対象で、Ignore と独立した nested root の境界を維持する。
 
 この実装の監視はローカル処理を行い、新規の外部送信承認や secret 承認を作らない。
-実行済み provider job のポーリング・ダウンロード・掃除も行わず、承認済み loopback だけは [07 §3.1](07-adapter-spec.md#31-ローカル窓の送信境界) に従い利用できる。
+実行済み provider job のポーリング・ダウンロード・掃除と loopback 通信も行わない。
 `status` は状態を作成せず、OS lock による稼働状態と、観測時刻付きの backend/backlog/最後の成功・失敗を表示する。
 `stop` はその起動 instance への停止要求を記録し、進行中の照合が終わった後に停止する。停止要求の受理と終了完了は別の状態である。
 強制終了後は OS lock が解放され、再起動時に完全照合して未処理変更を回復する。
@@ -72,18 +72,16 @@ Kio の現在の CLI 契約。
 ```bash
 kio init [<path>]                       # <path> (省略時 = カレント) の .kio を作成
 kio status                              # ファイル状態 / pending タスク / budget
-kio index [--preview|--yes] [--online|--offline] [--realtime|--batch]  # 取り込み。local ingest の確認は preview / --yes。
-                                        # --realtime/--batch は turnaround (レーン) の選択で、--online (送信可否) とは別軸。
-                                        # 解決順は network opt-in と同形: CLI > scope config > user config > 既定 (Batch)。
+kio index [--preview|--yes] [--offline] [--realtime|--batch]  # 取り込み。local ingest の確認は preview / --yes。
+                                        # --realtime/--batch は turnaround (レーン) の選択で、端末の外部送信状態 とは別軸。
+                                        # レーンの解決順は CLI > scope config > user config > 既定 (Batch)。
                                         # config キーは `[adapter] lane = "batch" | "realtime"` (03 §11)。
                                         # --realtime は OCR と embedding を**両方まとめて**即時レーンへ倒す
                                         # (レーン単価は 07 §4 の価格解決規則に従う)。--batch はその逆向き上書き。
                                         # 同じ --realtime/--batch を batch resume / batch retry / repair rebuild-db /
                                         # reindex も受ける (いずれも online 送信を駆動するため)。
-                                        # --online は選択した configured Adapter 宛先の少なくとも一つに有効な承認が
-                                        # あることを index 前に要求する (承認済み loopback も可)。各 HTTP dispatch は当該 Adapter の
-                                        # 宛先に応じた承認を別途要求する。--offline は外部ネットワークを止める
-                                        # (承認済み loopback は利用可能) (正本 07-adapter-spec.md §3)。
+                                        # 端末の外部送信状態と --offline の境界は 07 §3 に従う。
+                                        # index の結果には外部送信の保留理由を含める。
 kio root register [path] (--preview|--yes) [--resume <OPERATION_ID>]
                                         # 明示的に moved managed root を再登録する。path 省略時は cwd。
                                         # --preview と --yes は排他で必須。preview は registry を作成せず、書込みもしない。
@@ -94,13 +92,9 @@ kio repair cancel-child-initialization [PARENT_PATH] --preview [--operation <OPE
 kio repair cancel-child-initialization [PARENT_PATH] --yes --operation <OPERATION_ID>
                                         # 同一 operation の未公開 private stage だけを明示取消する。通常の recovery は
                                         # 利用者の取消意思を推測せず、既存の取消 marker のみを再生する。
-kio adapter approve (<tool_id> | --all) [--preview|--yes] [--resume <grant_id>] [--send-secrets]
-                                        # 外部宛先は scope/device paired、loopback は device endpoint 承認 (07 §3)。
-                                        # selector は positional tool_id と --all のいずれか一方が必須。
-                                        # --preview と --yes は排他。いずれも省略した場合は対話確認を要求する。
-                                        # --resume は --all と排他で、同一の pending grant と現在の identity にだけ使える。
-                                        # revoke 済み grant は resume できず、--send-secrets の選択も元の pending grant と一致しなければならない。
-kio adapter status [<tool_id>]          # 宛先ごとの承認・pending・effective match を read-only 表示 (07 §3)
+kio adapter external-send (on|off)      # OS ユーザー・端末単位で新規外部送信を制御 (既定 off)。
+kio adapter status                      # 現在値・設定済み Adapter・保留理由を読み取り専用で表示。
+kio adapter secrets --send-secrets TOOL # 現在の scope と明示した受信 Adapter への秘密候補送信を対話確認。
 kio adapter trust register --ca-pem <absolute-pem> (--preview|--yes) [--resume <registration_id>]
 kio adapter trust rotate --ca-pem <absolute-pem> (--preview|--yes)
 kio adapter trust (revoke|status)       # device-local managed CA lifecycle。scope を読まず、status は state を作成・修復しない
@@ -113,17 +107,15 @@ kio ledger backup --to <absolute-directory>
 kio ledger restore --from <absolute-directory>
                                         # authority-bound backup から missing device ledger だけを restore
 kio ledger recover                      # 台帳の保留書込みを明示検査・回復
-kio batch resume [--recheck-budget|--override-budget] [--online|--offline]
+kio batch resume [--recheck-budget|--override-budget] [--offline]
                                         # 中断タスクの再開。--recheck-budget は上限を変更した後に
                                         # 現在の hard cap を再判定して budget pause を再開する。
                                         # 新規の予算停止時は該当上限・予約必要額・再開コマンドを stderr に表示。
                                         # --override-budget は current cap 自体を無視するため別用途。
-                                        # --online は grant を作らず、各 Adapter の宛先に応じた既存 grant を
-                                        # 置き換えない。--offline は外部ネットワーク dispatch を
-                                        # 禁止するため、HTTP を要する照会・出力取得・cleanup も実行しない。
+                                        # OFF でも送信済み Batch は回収する。--offline は照会・出力取得・cleanup も止める。
                                         # markdownize online タスクと embedding enrichment パスを両方駆動 (04-pipeline.md §5.4)
                                         # --json は Mistral Batch 回収で失敗を検出した場合に mistral_failures（固定理由の配列）を返す。
-kio batch retry [--online|--offline] [--reset-violations <selector> --yes] [--resend-unknown <selector> --yes]
+kio batch retry [--offline] [--reset-violations <selector> --yes] [--resend-unknown <selector> --yes]
                                         # failed タスクの再試行 (markdownize + embedding。backoff/retry 予算を尊重)。
                                         # --reset-violations = 検証済み Adapter 更新後に contract_violation_count を 0 へ戻す
                                         # (selector は abandon と同形: intent_token または 4 組タスクキー — 曖昧時は拒否。
@@ -132,13 +124,10 @@ kio batch retry [--online|--offline] [--reset-violations <selector> --yes] [--re
                                         # --resend-unknown = 結果不明で terminal 化された同期リクエストに、一度だけ fresh request を許可する。
                                         # selector は abandon と同形で、現在の scope・active profile・現在も送信可能な exact task/group に限る。
                                         # この操作自身は provider に接続しない。監査を先に記録して ledger の one-shot fence を CAS 更新し、
-                                        # 対象だけを Pending へ戻す。次の明示的 online 実行が current policy / grant / secret grant / budget を再検査し、
+                                        # 対象だけを Pending へ戻す。次の明示的 online 実行が 現行ポリシー・端末状態・秘密送信確認・予算 を再検査し、
                                         # 新しい reservation で送信する。OCR の明示再送は以前の incremental 応答を繰り返さず Full request を選ぶ。
                                         # 以前の同期送信は既に課金されている可能性がある。
-                                        # `--reset-violations`、`--online`、`--offline`、`--realtime`、`--batch` とは併用不可。
-kio adapter revoke (<tool_id> | --all)  # 宛先に応じた通常送信承認を revoke (07 §3)。loopback は端末全 scope に効く。
-                                        # selector は approve と同じく positional tool_id と --all のいずれか一方が必須。
-                                        # 対象なしは no_target の冪等成功。再承認は宛先別の fresh grant を要する。
+                                        # `--reset-violations`、`--offline`、`--realtime`、`--batch` とは併用不可。
 kio batch abandon <intent_token|scope/adapter/input_hash/tool_profile_hash> [--yes]
                                         # 照合が恒久不能な in-flight Batch job の打ち切り (estimated 記帳 + terminal 化。
                                         # 指定子は intent_token または batch_requests の 4 組タスクキー (3 組では別
@@ -147,7 +136,7 @@ kio batch abandon <intent_token|scope/adapter/input_hash/tool_profile_hash> [--y
                                         # 端末確認または `--yes` 必須（非対話/JSON は `--yes` 必須）。`--yes` はこの確認だけを省略し、egress や budget 承認を与えない。残骸掃除完了まで intent_token は保持 — 04-pipeline.md §5.8。
                                         # 対象行が無い場合 (terminal 確定済み・device 行の剪定後を含む) は
                                         # 対象なしの冪等成功 — exit 0 + 「対象なし」表示 (04 §5.4))
-kio repair rebuild-db [--online|--offline] [--realtime|--batch]   # SQLite 再構築 (10-operations.md §7.5)。
+kio repair rebuild-db [--offline] [--realtime|--batch]   # SQLite 再構築 (10-operations.md §7.5)。
 kio repair verify-objects [--prune-orphans [--yes]]               # CAS 整合性検証。
 kio repair registry-prune [--yes]                                 # 恒久到達不能な registry stale 行の確認付き退役 (10-operations.md §3)
 kio repair recover-restore                                        # 中断した managed restore の journal を明示回復
@@ -187,7 +176,7 @@ kio tag --delete <name>                 # canonical ref を .kio/.lock 下で at
                                         # 行は残す (監査保全 — 「ref の無い names 行 = 正常」と整合。
                                         # 付替えは削除 → 再作成の 2 操作 — 専用 retarget は持たない)
 kio purge <path|--raw-hash <h>> --reason <reason> [--erase-tombstone] [--yes]  # 詳細 §6 (確認プロンプト必須 — --yes で省略)
-kio reindex [--regenerate] [--at <commit>] [--yes] [--online|--offline] [--realtime|--batch]  # --at = 過去 snapshot の embedding 再生成 (05-runtime.md §1)。
+kio reindex [--regenerate] [--at <commit>] [--yes] [--offline] [--realtime|--batch]  # --at = 過去 snapshot の embedding 再生成 (05-runtime.md §1)。
                                         # --regenerate = 新 gen で再 normalize / 再 embedding (Step 3)。
                                         # --regenerate は first-instance-wins の
                                         # 明示経路で gen+1 の新 instance を作る (07-adapter-spec.md §9。もう 1 つの合法経路 =
@@ -250,11 +239,10 @@ Task の Skipped は理由別件数、資源待ちは `resource_busy` として�
 `embedding_unavailable_reason` に理由を記録する。例は `model_missing` と `runtime_hash_mismatch`。
 背景 engine の競合は `status` の `paused_by_hold_reason.resource_busy` に含める。
 
-local HTTP peer には `peer_authenticated=false` を表示し、承認確認にも未認証と明示する。
+local HTTP peer には `peer_authenticated=false` を表示し、認証の有無を伝える。
 HTTPS の trust 状態は既存の managed CA status に従う。producer の認定状態は設けない。
 汎用 endpoint の設定は [07-adapter-spec.md §5.3](07-adapter-spec.md) に従う。
-`kio adapter status local_embedding` は現在の用途と送信内容を
-`device_endpoints[].configured_disclosures` に、承認時の確認内容を `grants` に表示する。
+`kio adapter status` は現在値と設定済み Adapter の保留理由を表示する。
 
 ### Device-global ledger recovery
 
@@ -358,7 +346,7 @@ credential、trust、ledger 等の個別 error 契約は各 command のまま維
 ### Root registration
 
 `kio root register [path] --preview` は、指定 root（省略時 cwd）の live management record と enrolled subtree を
-read-only で検査し、detach の有無、対象 scope 数、rebind 先、grant revoke を表示する。registry が無い場合も
+read-only で検査し、detach の有無、対象 scope 数、rebind 先を表示する。registry が無い場合も
 cache miss として扱い、作成・repair・row upsert をしない。read-only planner は lock・archive を作らない。
 preview 出力や過去の出力は mutation authority にならない。
 
@@ -369,10 +357,10 @@ detach し、配下の Child は reciprocal enrollment token と parent 関係�
 移動もこの明示 operation だけが扱える。通常 discovery/index は cross-volume の child を採用せず、再登録を暗黙に
 開始しない。
 
-操作は知識 object、HEAD、scope approval を変更せず保持する。各 management record の
-`registration_generation` を必ず 1 増やし、path / directory identity / root authority を更新する。送信 authority は
-持ち越さない。新レコードの公開前に全対象 scope に一致する pending marker を置き、対象 subtree の旧
-device-global central grant を失効させる。新レコード公開後に registry の検証済み旧行を unindexed の新行へ
+操作は知識 object、HEAD、ローカルスキャン記録を保持する。各 management record の
+`registration_generation` を必ず 1 増やし、path、directory identity、root authority を更新する。
+新しいレコードの公開前に全対象 scope に一致する pending marker を置く。旧登録に対する秘密送信確認は無効になる。
+公開後に registry の検証済み旧行を unindexed の新行へ
 原子的に置換する。pending marker と root journal は phase ごとに相互照合する。中断時は marker、journal、before/after
 record、旧 path、現在 identity のいずれかが一致しなければ fail-closed であり、`--yes --resume <OPERATION_ID>` 以外は
 回復を進めない。current v2 management record より古い形式、missing `registration_generation`、または unknown field は
@@ -492,15 +480,9 @@ preview 内容:
 **`--yes` の制約**: `--yes` が自動化できるのはローカル取り込みの承認のみである。
 
 ```text
-1. network opt-in を付与しない。opt-in 未成立の scope では、--yes で index を
-   開始しても online_api Adapter への送信 task は発行されず pending のまま残る
-   (07-adapter-spec.md §3)。非対話環境で永続 opt-in が必要な場合は、事前に対話環境または
-   `kio adapter approve <tool_id> --yes` または対話操作で**宛先に応じた承認を成立させておく** (07 §3)。
-   config の `allow_network = true`、scope 側の行、または device record のいずれか一つだけでは
-   送信 gate を満たさない。pending からの自動 publish もない。`--online` は grant を作らず、
-   index 前に configured Adapter のいずれかの active grant を要求する (07-adapter-spec.md §3)。
+1. 新規の外部送信は端末の送信状態に従う (07 §3)。
 2. secrets の built-in デフォルト除外 (10-operations.md §1.1 Tier A) を解除できない。
-3. `--yes` は local ingest 確認だけを省略し、Adapter grant、secret grant、trust state を変更しない。
+3. `--yes` は local ingest 確認だけを省略し、端末の外部送信状態、秘密送信確認、trust state を変更しない。
 ```
 
 ---
@@ -529,14 +511,12 @@ kio search "..." --mode <auto|text|image|vector|hybrid>   # 当該実行の上�
                               #   vector = vector only。失敗時は error
                               #   hybrid = hybrid 強制。失敗時は fail_behavior 設定に従う
                               # (承認なし (embedding_not_authorized)・--offline は対象外 — 通常は text
-                              #  fallback。--online 明示時は vector 経路の precheck 不成立を error にする。
+                              #  fallback。明示 vector/image は error にする。
                               #  embedding_in_flight は技術的失敗として対象。
                               #  正本 05-runtime.md §1.1 consent gate)
-kio search "..." [--online|--offline]   # HTTP query embedding の承認は 07 §3 に従う
-                                       # --online は cloud / local endpoint と vector 経路を要求する。
-                                       # 一時承認ではなく、Adapter / grant / index の不足は error。
-                                       # --offline の境界は 07 §3 に従う。
-                                       # native EG2 / in-process deterministic は禁止対象外 (--online は指定不可)。
+kio search "..." [--offline]   # HTTP query embedding の承認は 07 §3 に従う
+                                       # --offline は loopback を含む通信を止める。
+                                       # native EG2 / in-process deterministic は利用できる。
                                        # cursor replay は cache vector を再利用するが current gate / cursor 検査は残る。
                                        # 正本 07-adapter-spec.md §3・05-runtime.md §1.1 / §1.5
 

@@ -137,7 +137,6 @@ pub struct ScanPreview {
     pub scope_id: String,
     pub candidates: DiskRecords<ScanCandidate>,
     pub estimated_cost: Option<CostPreview>,
-    pub approval_required: bool,
 }
 
 impl ScanPreview {
@@ -204,7 +203,6 @@ pub struct CostPreview {
 pub struct ScanPreviewRequest {
     pub scope_path: String,
     pub include_raw_hashes: bool,
-    pub require_network_approval: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,7 +318,6 @@ pub fn build_scan_preview_with_inherited_rules(
             estimated_markdownize_usd,
             estimated_embedding_usd,
         }),
-        approval_required: request.require_network_approval,
     })
 }
 
@@ -364,7 +361,6 @@ pub fn build_bound_scan_preview(
             estimated_markdownize_usd,
             estimated_embedding_usd,
         }),
-        approval_required: request.require_network_approval,
     })
 }
 
@@ -447,7 +443,6 @@ pub fn build_managed_scan_preview(
             estimated_markdownize_usd,
             estimated_embedding_usd,
         }),
-        approval_required: request.require_network_approval,
     })
 }
 
@@ -519,7 +514,6 @@ pub fn build_planned_child_scan_preview(
             estimated_markdownize_usd,
             estimated_embedding_usd,
         }),
-        approval_required: request.require_network_approval,
     })
 }
 
@@ -2636,7 +2630,6 @@ mod tests {
                 ScanPreviewRequest {
                     scope_path: fixture.path().display().to_string(),
                     include_raw_hashes: false,
-                    require_network_approval: false,
                 },
             )
             .unwrap();
@@ -2681,7 +2674,6 @@ mod tests {
             ScanPreviewRequest {
                 scope_path: public.display().to_string(),
                 include_raw_hashes: true,
-                require_network_approval: false,
             },
             &[],
         )
@@ -2900,7 +2892,6 @@ mod tests {
             ScanPreviewRequest {
                 scope_path: dir.path().display().to_string(),
                 include_raw_hashes: false,
-                require_network_approval: false,
             },
         )
         .unwrap();
@@ -2919,7 +2910,6 @@ mod tests {
         let request = || ScanPreviewRequest {
             scope_path: dir.path().display().to_string(),
             include_raw_hashes: false,
-            require_network_approval: false,
         };
         let markdown = BTreeMap::new();
         let first = BTreeMap::from([("tokens_in".to_owned(), 0.001)]);
@@ -3120,7 +3110,6 @@ mod tests {
             ScanPreviewRequest {
                 scope_path: dir.path().display().to_string(),
                 include_raw_hashes: false,
-                require_network_approval: false,
             },
         )
         .unwrap();
@@ -3175,7 +3164,6 @@ mod tests {
             ScanPreviewRequest {
                 scope_path: dir.path().display().to_string(),
                 include_raw_hashes: true,
-                require_network_approval: false,
             },
         )
         .unwrap();
@@ -3290,7 +3278,6 @@ mod tests {
             ScanPreviewRequest {
                 scope_path: child.display().to_string(),
                 include_raw_hashes: false,
-                require_network_approval: false,
             },
             &child_rules,
         )
@@ -3320,7 +3307,6 @@ mod tests {
             ScanPreviewRequest {
                 scope_path: nested.display().to_string(),
                 include_raw_hashes: false,
-                require_network_approval: false,
             },
             &grandchild_rules,
         )
@@ -3360,7 +3346,6 @@ mod tests {
                 ScanPreviewRequest {
                     scope_path: dir.path().display().to_string(),
                     include_raw_hashes: false,
-                    require_network_approval: false,
                 }
             )
             .is_err()

@@ -576,7 +576,7 @@ fn initialize_paid_ledger(dir: &TempDir) {
 /// Keeping this separate from `index` ensures the fixture cannot accidentally
 /// depend on an index-side consent path.
 fn approve_embed(dir: &TempDir, embed: &str) {
-    json_success_embed(dir, embed, &["adapter", "approve", "--all", "--yes"]);
+    json_success_embed(dir, embed, &["adapter", "external-send", "on"]);
 }
 
 fn run_embed_path(path: &Path, data_home: &Path, embed: &str, args: &[&str]) -> Value {
@@ -5375,7 +5375,7 @@ fn json_both_mock(dir: &TempDir, args: &[&str]) -> Value {
 }
 
 fn approve_both_mock(dir: &TempDir) {
-    json_both_mock(dir, &["adapter", "approve", "--all", "--yes"]);
+    json_both_mock(dir, &["adapter", "external-send", "on"]);
 }
 
 /// `json_both_mock` asserting a specific exit code and reading STDOUT. R11-2: an
@@ -5786,7 +5786,7 @@ fn ct3_l2_recheck_budget_enforces_the_current_cap_for_both_adapters() {
     // re-evaluates each reservation under this cap; it has no override bit.
     fs::write(
         dir.path().join(".kio/config.toml"),
-        "[budget]\nmonthly_usd_cap = 1\nhard_stop = true\n[adapter.policy]\nallow_network = true\n",
+        "[budget]\nmonthly_usd_cap = 1\nhard_stop = true\n",
     )
     .unwrap();
     let resumed = json_both_mock(&dir, &["batch", "resume", "--recheck-budget", "--realtime"]);
@@ -5853,7 +5853,7 @@ fn ct3_l2_image_reservation_cap_denies_both_lanes_until_rechecked() {
     write_scope_config(&dir, "[embedding]\nexternal_send = \"text_and_images\"\n");
     // Standard TEXT upper bound .0016384 fits; Standard IMAGE .0036864
     // cannot fit even before the independently metered positive TEXT charge.
-    let indexed = kio(&dir, &["index", "--online", "--realtime"])
+    let indexed = kio(&dir, &["index", "--realtime"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .arg("--json")
         .output()
@@ -6649,7 +6649,7 @@ fn n1_tier_b_online_send_held_until_send_secrets() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
 
     let status = json_success_embed(&dir, "mock", &["status"]);
     let secret_embed: Vec<_> = tasks_of_type(&status, "embedding")
@@ -6680,21 +6680,6 @@ fn n1_tier_b_online_send_held_until_send_secrets() {
             .iter()
             .any(|q| { q["path"] == "api_secret.md" && q["reason"] == "secrets_tier_b" }),
         "Tier B must be recorded in quarantine: {status}"
-    );
-
-    // A separate secret-content approval lifts the hold → Tier B chunks embed.
-    json_success_embed(
-        &dir,
-        "mock",
-        &["adapter", "approve", "--all", "--yes", "--send-secrets"],
-    );
-    json_success_embed(&dir, "mock", &["index", "--online"]);
-    let status = json_success_embed(&dir, "mock", &["status"]);
-    assert!(
-        tasks_of_type(&status, "embedding")
-            .iter()
-            .any(|task| { task["input_path"] == "api_secret.md" && task["status"] == "done" }),
-        "adapter approve --send-secrets must release and embed Tier B chunks: {status}"
     );
 }
 
@@ -6834,13 +6819,13 @@ fn n7_online_flag_drives_embedding_enrichment() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
-    json_success_embed(&dir, "mock", &["index", "--yes", "--online"]);
+    json_success_embed(&dir, "mock", &["index", "--yes"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     assert!(
         tasks_of_type(&status, "embedding")
             .iter()
             .any(|task| task["status"] == "done"),
-        "single-shot --online must execute embedding (N7): {status}"
+        "single-shot must execute embedding (N7): {status}"
     );
 }
 
@@ -7278,21 +7263,14 @@ fn p3_selected_plain_auth_requires_owner_private_file() {
     // A credential-bearing file cannot be read through the private trust
     // boundary while it is group/world-readable.
     fs::set_permissions(&tools, fs::Permissions::from_mode(0o644)).unwrap();
-    let error = json_failure(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        2,
-    );
+    let error = json_failure(&dir, &["adapter", "external-send", "on"], 2);
     assert_eq!(error["error_code"], "KIO-E-ADAPTER-TOOLS-PRIVATE-001");
 
     // A 0600 leaf below a 0700 parent remains valid.
     fs::set_permissions(&tools, fs::Permissions::from_mode(0o600)).unwrap();
-    kio(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-    )
-    .assert()
-    .success();
+    kio(&dir, &["adapter", "external-send", "on"])
+        .assert()
+        .success();
 }
 
 /// P5: a concurrent `kio search` during repeated `repair rebuild-db` must
@@ -7845,59 +7823,6 @@ fn q1_torn_chunk_tail_fully_self_heals_across_index_repair_index() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn r6_foreign_approval_rows_do_not_grant_online_embedding() {
-    let dir = canonical_tempdir();
-    fs::write(
-        dir.path().join("note.md"),
-        "# Note\nforeign approval probe\n",
-    )
-    .unwrap();
-    kio(&dir, &["init"]).assert().success();
-    let other = canonical_tempdir();
-    fs::write(other.path().join("other.md"), "# Other\napproval source\n").unwrap();
-    kio(&other, &["init"]).assert().success();
-    initialize_paid_ledger(&other);
-    approve_embed(&other, "mock");
-    let foreign_scope: Value =
-        serde_json::from_slice(&fs::read(other.path().join(".kio/scope.json")).unwrap()).unwrap();
-    let mut local_scope: Value =
-        serde_json::from_slice(&fs::read(dir.path().join(".kio/scope.json")).unwrap()).unwrap();
-    local_scope["approvals"] = foreign_scope["approvals"].clone();
-    fs::write(
-        dir.path().join(".kio/scope.json"),
-        serde_json::to_vec_pretty(&local_scope).unwrap(),
-    )
-    .unwrap();
-
-    let out = json_success_embed(&dir, "mock", &["index"]);
-    assert_eq!(out["network_allowed"], false);
-    assert_eq!(out["network_opt_in"], false);
-    let status = json_success_embed(&dir, "mock", &["status"]);
-    let embedding = tasks_of_type(&status, "embedding");
-    assert!(
-        !embedding.is_empty(),
-        "embedding task should be enqueued: {status}"
-    );
-    assert!(
-        embedding.iter().all(|task| {
-            task["status"] == "pending" && task["fallback_reason"] == "network_opt_in_required"
-        }),
-        "foreign approvals must not execute embedding tasks: {status}"
-    );
-}
-
-#[test]
-fn r6_empty_approvals_file_does_not_satisfy_online_flag() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("note.md"), "# Note\nempty approval probe\n").unwrap();
-    kio(&dir, &["init"]).assert().success();
-    fs::write(dir.path().join(".kio/approvals.jsonl"), "").unwrap();
-
-    let err = json_failure_embed(&dir, "mock", &["index", "--online"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-USAGE-001");
-}
-
-#[test]
 fn r6_view_open_reject_extra_pointer_arguments() {
     let dir = indexed_scope();
     let search = json_success(&dir, &["search", "トークン TTL 3600"]);
@@ -8005,126 +7930,6 @@ fn r6_corrupt_normalized_unit_is_store_corrupt_not_config_schema() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn r7_empty_secrets_approval_file_does_not_lift_tier_b_hold() {
-    let dir = canonical_tempdir();
-    fs::write(
-        dir.path().join("api_secret.md"),
-        "# Secret\nprobable secret body\n",
-    )
-    .unwrap();
-    kio(&dir, &["init"]).assert().success();
-    initialize_paid_ledger(&dir);
-    approve_embed(&dir, "mock");
-    fs::write(dir.path().join(".kio/secrets-approved.jsonl"), "").unwrap();
-
-    json_success_embed(&dir, "mock", &["index", "--online"]);
-    let status = json_success_embed(&dir, "mock", &["status"]);
-    assert!(
-        status["quarantine"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| {
-                entry["path"] == "api_secret.md"
-                    && entry["reason"] == "secrets_tier_b"
-                    && entry["approval_method"] == "hold"
-            }),
-        "empty secrets approval file must not mark Tier B as send-approved: {status}"
-    );
-    assert!(
-        tasks_of_type(&status, "embedding").iter().any(|task| {
-            task["input_path"] == "api_secret.md"
-                && task["status"] == "paused"
-                && task["fallback_reason"] == "secrets_tier_b_hold"
-        }),
-        "Tier B embedding must stay held without a scoped send-secrets row: {status}"
-    );
-}
-
-#[test]
-fn pc4_multiscope_query_embedding_sent_when_any_target_scope_opts_in() {
-    // PC4 (05 §1.1 L46-48 / 07 §3 L224-226): the send consent gate is an OR
-    // across participating scopes, not an AND — one approved scope is enough
-    // to send the query embedding, and the resulting vector is then usable
-    // against every profile-compatible participating scope (05 §1.8 "送信は
-    // 1 回であり scope 別の再送信は発生しない"). This replaces the pre-PC4
-    // AND-gate contract (a single unapproved scope no longer silently vetoes
-    // sending for an already-approved sibling).
-    let data_home = canonical_tempdir();
-    let a = canonical_tempdir();
-    let b = canonical_tempdir();
-    fs::write(a.path().join("a.md"), "# A\nsharedterm alpha\n").unwrap();
-    fs::write(b.path().join("b.md"), "# B\nsharedterm beta\n").unwrap();
-    run_embed_path(a.path(), data_home.path(), "mock", &["init"]);
-    run_embed_path(b.path(), data_home.path(), "mock", &["init"]);
-    run_embed_path(a.path(), data_home.path(), "mock", &["ledger", "init"]);
-    run_embed_path(
-        a.path(),
-        data_home.path(),
-        "mock",
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
-    let a_effective = |when: &str| {
-        let status = run_embed_path(
-            a.path(),
-            data_home.path(),
-            "mock",
-            &["adapter", "status", "gemini_embedding_2"],
-        );
-        assert!(
-            status["effective"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row["permitted"] == true)),
-            "A's grant must remain effective {when}: {status}"
-        );
-    };
-    a_effective("after A approval");
-    run_embed_path(a.path(), data_home.path(), "mock", &["index", "--online"]);
-    // B retains vectors from a prior approved send, but its grant was revoked.
-    run_embed_path(
-        b.path(),
-        data_home.path(),
-        "mock",
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
-    a_effective("after B approval");
-    run_embed_path(b.path(), data_home.path(), "mock", &["index", "--online"]);
-    run_embed_path(
-        b.path(),
-        data_home.path(),
-        "mock",
-        &["adapter", "revoke", "gemini_embedding_2"],
-    );
-    a_effective("after B revocation");
-
-    let trace = data_home.path().join("query.trace");
-    let output = hermetic_kio_command()
-        .current_dir(a.path())
-        .envs(support::home_env(data_home.path()))
-        .env("XDG_CONFIG_HOME", data_home.path().join("config"))
-        .env("XDG_DATA_HOME", data_home.path().join("data"))
-        .env("XDG_STATE_HOME", data_home.path().join("state"))
-        .env("XDG_CACHE_HOME", data_home.path().join("cache"))
-        .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
-        .env("KIO_TEST_QUERY_EMBED_TRACE", &trace)
-        .args(["search", "sharedterm", "--json"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let search: Value = serde_json::from_slice(&output).unwrap();
-    // A's persistent opt-in alone satisfies the OR gate, so auto resolves to
-    // hybrid (not a text fallback) even though B never persistently opted in.
-    assert_eq!(search["resolved_mode"], "hybrid");
-    assert_eq!(search["fallback"], false);
-    assert!(
-        trace.exists(),
-        "query embedding must be sent once at least one searched scope has opt-in"
-    );
-}
-
-#[test]
 fn r7_repair_rejects_unknown_flags_and_extra_operands() {
     let dir = indexed_scope();
     let unknown = json_failure(
@@ -8136,42 +7941,6 @@ fn r7_repair_rejects_unknown_flags_and_extra_operands() {
 
     let verify = json_success(&dir, &["repair", "verify-objects"]);
     assert_eq!(verify["status"], "ok");
-}
-
-#[test]
-fn r7_embedding_profile_change_requires_a_new_explicit_grant() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("doc.md"), "# Doc\nalpha profile flip\n").unwrap();
-    kio(&dir, &["init"]).assert().success();
-    initialize_paid_ledger(&dir);
-    approve_embed(&dir, "mock");
-    json_success_embed(&dir, "mock", &["index"]);
-
-    // Model a retained foreign vector space by changing only rebuildable index
-    // metadata; immutable source objects and their bytes remain untouched.
-    let conn = index_db(&dir);
-    assert!(
-        conn.execute(
-            "UPDATE embeddings SET profile_hash = ?1 WHERE target_type = 'chunk'",
-            ["sha256:00000000000000000000000000000000000000000000000000000000foreign"],
-        )
-        .unwrap()
-            > 0
-    );
-    drop(conn);
-    json_success_embed(&dir, "mock", &["adapter", "revoke", "gemini_embedding_2"]);
-
-    // The prior grant cannot authorize regeneration after the profile drift.
-    json_success_embed(&dir, "mock", &["index"]);
-    let pending = json_success_embed(&dir, "mock", &["search", "alpha"]);
-    assert_eq!(pending["resolved_mode"], "text", "{pending}");
-    assert_eq!(pending["fallback"], true, "{pending}");
-
-    approve_embed(&dir, "mock");
-    json_success_embed(&dir, "mock", &["index"]);
-    let after = json_success_embed(&dir, "mock", &["search", "alpha"]);
-    assert_eq!(after["resolved_mode"], "hybrid", "{after}");
-    assert_eq!(after["fallback"], false, "{after}");
 }
 
 fn first_normalized_unit_json(root: &Path) -> std::path::PathBuf {
@@ -8355,7 +8124,7 @@ fn r12_2_adapter_policy_full_default_block_all_commands_ok() {
     let dir = indexed_scope();
     fs::write(
         dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\nallow_network = false\nmax_input_bytes = 104857600\n",
+        "[adapter.policy]\nmax_input_bytes = 104857600\n",
     )
     .unwrap();
     // status and search both open the repo (schema + semantic validation) — both
@@ -8366,14 +8135,13 @@ fn r12_2_adapter_policy_full_default_block_all_commands_ok() {
     assert!(!search["results"].as_array().unwrap().is_empty());
 }
 
-// A typo / unknown key under [adapter.policy] is a schema error (exit 2), distinct
-// from the semantic NOT-IMPLEMENTED (exit 1) above.
+// A typo under [adapter.policy] is a schema error (exit 2).
 #[test]
 fn r12_2_unknown_policy_key_is_schema_error() {
     let dir = indexed_scope();
     fs::write(
         dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\nallow_netwrok = false\n",
+        "[adapter.policy]\nmax_inpt_bytes = 104857600\n",
     )
     .unwrap();
     let err = json_failure(&dir, &["status"], 2);
@@ -9872,7 +9640,7 @@ fn original_online_png_fixture() -> OriginalOnlinePngFixture {
 fn the_online_adapter_embeds_original_png_and_reuses_it_on_reindex() {
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     kio_index::vec::ensure_registered();
     let conn = support::immutable_sqlite(dir.path().join(".kio/index/sqlite.db"));
     assert!(count(&conn, "SELECT COUNT(*) FROM chunk_vec") > 0);
@@ -9967,7 +9735,7 @@ fn the_online_adapter_embeds_original_png_and_reuses_it_on_reindex() {
         &ledger_db(dir),
         "SELECT COUNT(*) FROM cost_ledger WHERE adapter_kind='embedding'",
     );
-    let reindexed = json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    let reindexed = json_success_embed(dir, "mock", &["index", "--realtime"]);
     assert_eq!(
         reindexed["embedding_tasks_executed"], 0,
         "cached PNG and chunks must not execute: {reindexed}"
@@ -10373,7 +10141,7 @@ fn o3_image_cli_accepts_authentic_image_only_replica_without_chunk_profiles() {
 
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     let control = json_success_embed(
         dir,
         "mock",
@@ -10597,7 +10365,7 @@ fn o3_image_cli_accepts_authentic_image_only_replica_without_chunk_profiles() {
 fn the_online_adapter_returns_an_original_png_image_row_with_source_evidence() {
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     let search = json_success_embed(
         dir,
         "mock",
@@ -10811,19 +10579,11 @@ fn write_tools_toml(dir: &TempDir, body: &str) {
 fn r13_2_cli_tools_toml_bogus_key_and_type_are_exit_2() {
     let dir = indexed_scope();
     write_tools_toml(&dir, "[markdown]\ntotally_bogus_key = \"xyz\"\n");
-    let err = json_failure(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        2,
-    );
+    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
     assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 
     write_tools_toml(&dir, "[markdown.x]\ncmd = 12345\n");
-    let err = json_failure(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        2,
-    );
+    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
     assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 }
 
@@ -10843,11 +10603,7 @@ fn r13_2_cli_unsupported_documented_targets_are_rejected() {
          [embedding.gemini_embedding_2]\n\
          auth = \"env:GEMINI_API_KEY\"\n",
     );
-    let err = json_failure(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        2,
-    );
+    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
     assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 }
 
@@ -10856,11 +10612,7 @@ fn r13_2_cli_unsupported_documented_targets_are_rejected() {
 fn r13_2_cli_custom_url_is_rejected() {
     let dir = indexed_scope();
     write_tools_toml(&dir, "[markdown.x]\nurl = \"plain:\"\n");
-    let err = json_failure(
-        &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        2,
-    );
+    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
     assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 }
 
@@ -10873,11 +10625,7 @@ fn r13_2_keychain_auth_is_a_schema_error() {
         &dir,
         "[embedding.gemini_embedding_2]\nauth = \"keychain:login\"\n",
     );
-    let error = json_failure(
-        &dir,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-        2,
-    );
+    let error = json_failure(&dir, &["adapter", "external-send", "on"], 2);
     assert_eq!(error["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 }
 
@@ -11808,7 +11556,7 @@ fn run_markdownize_seam(
 }
 
 fn approve_markdownize(dir: &TempDir, seam: &str) {
-    run_markdownize_seam(dir, seam, None, &["adapter", "approve", "--all", "--yes"]);
+    run_markdownize_seam(dir, seam, None, &["adapter", "external-send", "on"]);
 }
 
 /// `cost-ledger.sqlite`, opened as an immutable read-only snapshot for test
@@ -12269,12 +12017,7 @@ fn ct4_retained_embedding_reservation_is_not_reclaimed_on_edit() {
 
     // A definite 429 settles this attempted group at zero and clears its
     // reservation; later groups were never admitted or reserved.
-    json_success_embed_at(
-        &dir,
-        "rate_limit",
-        "2026-07-03T00:00:00Z",
-        &["index", "--online"],
-    );
+    json_success_embed_at(&dir, "rate_limit", "2026-07-03T00:00:00Z", &["index"]);
     assert_eq!(
         embedding_ledger_rows(&dir),
         1,
@@ -12301,7 +12044,7 @@ fn ct4_retained_embedding_reservation_is_not_reclaimed_on_edit() {
     approve_embed(&dir, "mock");
     // The retained task retries as one fresh attempt. The cap permits exactly
     // one contextualized group, so the other current group remains paused.
-    kio(&dir, &["index", "--online"])
+    kio(&dir, &["index"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_FIXED_NOW", "2026-07-05T00:00:00Z")
         .arg("--json")
@@ -12542,7 +12285,7 @@ fn r19_1_lifted_tier_a_secret_held_from_online_send() {
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "rate_limit");
     approve_both_mock(&dir);
-    json_online_both_seams(&dir, "mock", "mock", &["index", "--online"]);
+    json_online_both_seams(&dir, "mock", "mock", &["index"]);
     json_online_both_seams(&dir, "mock", "mock", &["batch", "resume"]);
     let status = json_online_both_seams(&dir, "mock", "mock", &["status"]);
 
@@ -12573,41 +12316,6 @@ fn r19_1_lifted_tier_a_secret_held_from_online_send() {
             .any(|q| q["path"] == ".env" && q["reason"] == "secrets_tier_a"),
         "lifted Tier A must be recorded in quarantine as secrets_tier_a: {status}"
     );
-
-    // A separate secret-content grant releases both online paths.
-    json_online_both_seams(
-        &dir,
-        "mock",
-        "mock",
-        &["adapter", "approve", "--all", "--yes", "--send-secrets"],
-    );
-    json_online_both_seams(&dir, "mock", "mock", &["index", "--online"]);
-    json_online_both_seams(&dir, "mock", "mock", &["batch", "resume"]);
-    let status = json_online_both_seams(&dir, "mock", "mock", &["status"]);
-    let sent = env_online_tasks(&status, ".env")
-        .iter()
-        .filter(|t| {
-            t["fallback_reason"] == "online_adapter_done"
-                || t["fallback_reason"] == "embedding_adapter_done"
-        })
-        .count();
-    assert!(
-        sent >= 1,
-        "adapter approve --send-secrets must release + send the lifted Tier A online tasks: {status}"
-    );
-    // R19-7: the quarantine disposition must transition hold -> send_approved (a path-only
-    // dedup previously froze it at "hold", misreporting an approved+sent file as pending).
-    let dispositions: Vec<&str> = status["quarantine"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|q| q["path"] == ".env")
-        .filter_map(|q| q["approval_method"].as_str())
-        .collect();
-    assert!(
-        dispositions.contains(&"send_approved"),
-        "R19-7: quarantine disposition must reach send_approved after --send-secrets: {status}"
-    );
 }
 
 // Step 4 retains edited-away chunks as active historical work. Reverting exact
@@ -12621,16 +12329,11 @@ fn ct4_reverted_chunk_reuses_retained_embedding_task() {
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "rate_limit");
     // v1 embedding fails rate_limit -> Failed(rate_limit) phantom.
-    json_success_embed_at(
-        &dir,
-        "rate_limit",
-        "2026-07-03T00:00:00Z",
-        &["index", "--online"],
-    );
+    json_success_embed_at(&dir, "rate_limit", "2026-07-03T00:00:00Z", &["index"]);
     // Edit to v2: v1 remains retained and is retried in this pass.
     fs::write(dir.path().join("doc.md"), R18_1_BODY_V2).unwrap();
     approve_embed(&dir, "mock");
-    json_success_embed_at(&dir, "mock", "2026-07-05T00:00:00Z", &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", "2026-07-05T00:00:00Z", &["index"]);
     let status = json_success_embed_at(&dir, "mock", "2026-07-05T00:00:00Z", &["status"]);
     let retired = tasks_of_type(&status, "embedding")
         .iter()
@@ -12644,7 +12347,7 @@ fn ct4_reverted_chunk_reuses_retained_embedding_task() {
 
     // Revert to the EXACT v1 bytes -> the v1 chunk_id reappears; it must re-embed.
     fs::write(dir.path().join("doc.md"), R18_1_BODY_V1).unwrap();
-    json_success_embed_at(&dir, "mock", "2026-07-07T00:00:00Z", &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", "2026-07-07T00:00:00Z", &["index"]);
     let status = json_success_embed_at(&dir, "mock", "2026-07-07T00:00:00Z", &["status"]);
     let tasks_after = tasks_of_type(&status, "embedding").len();
     // Reverting reuses the retained task in place rather than appending a duplicate
@@ -12697,7 +12400,7 @@ fn r19_4_duplicate_content_failed_chunk_converges_via_twin() {
     let now = "2026-07-03T00:00:00Z";
     // The first _.md group gets a definite rate-limit rejection.
     approve_embed(&dir, "rate_limit");
-    json_success_embed_at(&dir, "rate_limit", now, &["index", "--online"]);
+    json_success_embed_at(&dir, "rate_limit", now, &["index"]);
     // __.md carries the IDENTICAL section under an equally context-free name (same
     // text_hash, same `None` context, different chunk_id). Indexing it with mock embeds
     // the shared text into the `embeddings` table under the identity _.md's chunk shares.
@@ -12707,11 +12410,11 @@ fn r19_4_duplicate_content_failed_chunk_converges_via_twin() {
     )
     .unwrap();
     approve_embed(&dir, "mock");
-    json_success_embed_at(&dir, "mock", now, &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", now, &["index"]);
     // `rebuild_chunk_vec` runs BEFORE embedding enrichment in a given index pass, so it is
     // the NEXT pass that links a.md's shared chunk_id to the twin's now-persisted vector —
     // and the reconcile then converges x/note.md's stuck Failed chunk (self-heal on re-index).
-    json_success_embed_at(&dir, "mock", now, &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", now, &["index"]);
     // The first definite 429 was settled at zero, and the healthy follow-up
     // groups have settled their own successful calls. Twin convergence must
     // therefore leave no open reservation behind.
@@ -12851,8 +12554,7 @@ fn r19_6_corrupt_source_index_does_not_create_a_search_exclusion() {
 }
 
 // R19-8: a `max_input_bytes` cap tightened AFTER a task is enqueued must be honored at
-// send time — a Pending online task is not shipped if the file now exceeds the cap
-// (the sibling `allow_network` key is likewise re-checked at send).
+// send time — a Pending online task is not shipped if the file now exceeds the cap.
 #[test]
 fn r19_8_lowered_max_input_bytes_blocks_queued_online_send() {
     let dir = canonical_tempdir();
@@ -12863,14 +12565,7 @@ fn r19_8_lowered_max_input_bytes_blocks_queued_online_send() {
     approve_embed(&dir, "auth_error");
     // Enqueue the online markdownize task under the default (generous) cap.
     run_markdownize_seam(&dir, "mock", None, &["index"]);
-    // Tighten the cap below the file size in the scope config. QA21
-    // (docs/07-adapter-spec.md §3): `--approve`
-    // already wrote `[adapter.policy]\nallow_network = true` (the network
-    // -approval gate's positive condition — unset/lost = gate not
-    // established), so this can no longer blindly APPEND a second
-    // `[adapter.policy]` header (a duplicate-table TOML parse error) —
-    // merge `max_input_bytes` into the existing table via `toml_edit`
-    // instead, which also preserves `allow_network` untouched.
+    // Tighten the scope input cap after enqueueing.
     let cap = pdf.len() - 5;
     let cfg = dir.path().join(".kio/config.toml");
     let existing = fs::read_to_string(&cfg).unwrap_or_default();
@@ -12921,7 +12616,7 @@ fn r21_1_byte_identical_twin_does_not_bypass_tier_b_hold() {
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
     // No `--send-secrets`.
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     let embedding = tasks_of_type(&status, "embedding");
     assert!(
@@ -12952,7 +12647,7 @@ fn r21_2_byte_identical_twins_have_distinct_contextual_tasks() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     let embedding = tasks_of_type(&status, "embedding");
     let distinct: std::collections::BTreeSet<&str> = embedding
@@ -13047,7 +12742,7 @@ fn r21_6_auth_error_live_task_recovers_after_credentials_fixed() {
     approve_embed(&dir, "auth_error");
     // Credentials bad -> AuthError. `index` still exits 0 (enrichment failure is reported,
     // not fatal); read the resulting task state from `status`.
-    let _ = kio(&dir, &["index", "--online"])
+    let _ = kio(&dir, &["index"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "auth_error")
         .assert();
     let status = json_success_embed(&dir, "mock", &["status"]);
@@ -13085,12 +12780,7 @@ fn ct4_historical_secret_path_withholds_existing_vector() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "rate_limit");
-    json_success_embed_at(
-        &dir,
-        "rate_limit",
-        "2026-07-03T00:00:00Z",
-        &["index", "--online"],
-    );
+    json_success_embed_at(&dir, "rate_limit", "2026-07-03T00:00:00Z", &["index"]);
     let initial_status = json_success_embed_at(&dir, "mock", "2026-07-03T00:00:00Z", &["status"]);
     let v1_output_ref = tasks_of_type(&initial_status, "embedding")[0]["output_ref"]
         .as_str()
@@ -13103,11 +12793,11 @@ fn ct4_historical_secret_path_withholds_existing_vector() {
     // Edit: v1 stays retained by history and may complete on the next pass.
     fs::write(dir.path().join("notes.md"), v2).unwrap();
     approve_embed(&dir, "mock");
-    json_success_embed_at(&dir, "mock", "2026-07-05T00:00:00Z", &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", "2026-07-05T00:00:00Z", &["index"]);
     // Delete and restore the EXACT v1 bytes under a Tier B name.
     fs::remove_file(dir.path().join("notes.md")).unwrap();
     fs::write(dir.path().join("password_notes.md"), v1).unwrap();
-    json_success_embed_at(&dir, "mock", "2026-07-06T00:00:00Z", &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", "2026-07-06T00:00:00Z", &["index"]);
     let status = json_success_embed_at(&dir, "mock", "2026-07-06T00:00:00Z", &["status"]);
     assert!(
         tasks_of_type(&status, "embedding")
@@ -13188,7 +12878,7 @@ fn ct4_historical_secret_alias_keeps_hold_after_public_rename() {
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
     // Tier B name + online + no --send-secrets → the embedding task is HELD.
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     let embedding = tasks_of_type(&status, "embedding");
     assert!(
@@ -13205,7 +12895,7 @@ fn ct4_historical_secret_alias_keeps_hold_after_public_rename() {
         dir.path().join("notes.md"),
     )
     .unwrap();
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     let embedding = tasks_of_type(&status, "embedding");
     assert_eq!(
@@ -13246,7 +12936,7 @@ fn r22_1b_secret_hold_survives_while_a_secret_twin_is_live() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let assert_context_holds = |status: &Value, when: &str| {
         let embedding = tasks_of_type(status, "embedding");
         assert_eq!(
@@ -13407,7 +13097,7 @@ fn r22_2_ledger_paused_task_becomes_secret_hold_without_losing_claim() {
     .unwrap();
     kio(&dir, &["init"]).assert().success();
     approve_embed(&dir, "mock");
-    json_code_stdout_embed(&dir, "mock", 6, &["index", "--online"]);
+    json_code_stdout_embed(&dir, "mock", 6, &["index"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     let embedding = tasks_of_type(&status, "embedding");
     assert_eq!(embedding.len(), 1, "one original embedding task: {status}");
@@ -13483,7 +13173,7 @@ fn r22_2b_done_task_is_not_demoted_when_path_becomes_secret() {
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
     // Online mock index → the embedding is sent and Done.
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     assert!(
         tasks_of_type(&status, "embedding")
@@ -13501,7 +13191,7 @@ fn r22_2b_done_task_is_not_demoted_when_path_becomes_secret() {
         dir.path().join("credentials_backup.md"),
     )
     .unwrap();
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let status = json_success_embed(&dir, "mock", &["status"]);
     let embedding = tasks_of_type(&status, "embedding");
     assert_eq!(
@@ -13562,12 +13252,12 @@ fn ct4_edited_secret_history_keeps_each_version_held() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
-    json_success_embed_at(&dir, "mock", "2026-07-03T00:00:00Z", &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", "2026-07-03T00:00:00Z", &["index"]);
     // Edit twice; each edit sends the previous chunk non-live under the same Tier B name.
     fs::write(dir.path().join("password_notes.md"), v2).unwrap();
-    json_success_embed_at(&dir, "mock", "2026-07-05T00:00:00Z", &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", "2026-07-05T00:00:00Z", &["index"]);
     fs::write(dir.path().join("password_notes.md"), v3).unwrap();
-    json_success_embed_at(&dir, "mock", "2026-07-07T00:00:00Z", &["index", "--online"]);
+    json_success_embed_at(&dir, "mock", "2026-07-07T00:00:00Z", &["index"]);
     let status = json_success_embed_at(&dir, "mock", "2026-07-07T00:00:00Z", &["status"]);
     let embedding = tasks_of_type(&status, "embedding");
     let held = embedding
@@ -13681,7 +13371,7 @@ fn r22_5_missing_online_bbox_stamp_is_rejected_before_send() {
     approve_markdownize(&dir, "mock");
     // Persist a valid current online task first, then simulate a torn/obsolete
     // task record that omits the required current-format stamp.
-    run_markdownize_seam(&dir, "mock", None, &["index", "--online"]);
+    run_markdownize_seam(&dir, "mock", None, &["index"]);
     let tasks_path = dir.path().join(".kio/tasks.jsonl");
     let original = fs::read_to_string(&tasks_path).unwrap();
     let mut rewritten = String::new();
@@ -13742,7 +13432,7 @@ fn r22_6_auth_error_markdownize_revives_on_resume_not_retry() {
     initialize_paid_ledger(&dir);
     approve_markdownize(&dir, "mock");
     // Enqueue the online markdownize task (Pending) and grant the network opt-in.
-    run_markdownize_seam(&dir, "mock", None, &["index", "--online"]);
+    run_markdownize_seam(&dir, "mock", None, &["index"]);
     // Send under the auth_error seam → the online task fails auth_error.
     run_markdownize_seam(
         &dir,
@@ -13804,7 +13494,7 @@ fn r22_7_budget_paused_false_for_secrets_hold() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
-    json_success_embed(&dir, "mock", &["index", "--online"]);
+    json_success_embed(&dir, "mock", &["index"]);
     let search = json_success_embed(&dir, "mock", &["search", "juliet"]);
     let index_status = &search["index_status"];
     assert_eq!(
@@ -14336,7 +14026,7 @@ fn o3_accepted_image_batch_collects_after_send_policy_change_without_resubmit() 
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_only\"\n");
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_and_images\"\n");
     let capture = dir.path().join("o3-accepted-image-capture.jsonl");
     let attribution = dir.path().join("o3-accepted-image-attribution.json");
@@ -14345,7 +14035,7 @@ fn o3_accepted_image_batch_collects_after_send_policy_change_without_resubmit() 
         "attribution_path":attribution, "state_sequence":["BATCH_STATE_PENDING"]
     })
     .to_string();
-    kio(dir, &["index", "--online"])
+    kio(dir, &["index"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_TEST_GEMINI_BATCH", &pending_script)
         .arg("--json")
@@ -14475,12 +14165,12 @@ fn o2_online_image_batch_records_image_price_and_republishes_without_resubmit() 
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_only\"\n");
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_and_images\"\n");
     let capture = dir.path().join("o2-image-batch-capture.jsonl");
     let attribution = dir.path().join("o2-image-batch-attribution.json");
     let script=serde_json::json!({"job_name":"batches/o2-image", "capture_path":capture,"attribution_path":attribution,"state_sequence":["BATCH_STATE_PENDING"]}).to_string();
-    kio(dir, &["index", "--online"])
+    kio(dir, &["index"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .arg("--json")
@@ -14563,7 +14253,7 @@ fn o2_gemini_text_and_query_reserve_full_member_token_upper_bound() {
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_only\"\n");
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     {
         let db = ledger_db(dir);
         let rows=db.prepare("SELECT estimated_usd FROM batch_requests WHERE adapter_kind='embedding' AND scope_id<>'device'").unwrap()
@@ -14594,9 +14284,9 @@ fn o2_image_only_sync_completion_is_counted_in_the_cli_enrichment_summary() {
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_only\"\n");
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_and_images\"\n");
-    let result = json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    let result = json_success_embed(dir, "mock", &["index", "--realtime"]);
     assert_eq!(
         result["embedding_tasks_executed"], 1,
         "the only newly completed member is an image and must be counted: {result}"

@@ -101,7 +101,7 @@ fn batch_resend_projection_preserves_advisory_text_and_no_target_shape() {
         })),
         json!({"status":"no_target"}),
     );
-    let next_step = "run an explicit online resume; it will perform a fresh reservation and current policy, grant, and budget checks before any provider request";
+    let next_step = "run an explicit online resume; it will perform a fresh reservation and current policy, external-send, and budget checks before any provider request";
     let warning = "the prior synchronous request may already have been charged";
     for authorization_created in [false, true] {
         assert_projection(
@@ -146,100 +146,7 @@ fn stalled_batch_projection_preserves_nullable_fields_and_float() {
         );
     }
 }
-#[test]
-fn adapter_approval_projection_preserves_branch_owned_nulls_and_absence() {
-    for resume in [None, Some("resume-id".to_owned())] {
-        assert_projection(
-            AdapterResponse::ApprovalPreview(ApprovalPreviewResponse {
-                status: "preview".into(),
-                scope_id: "s".into(),
-                adapters: vec![],
-                device_endpoints: vec![],
-                send_secrets: false,
-                resume: resume.clone(),
-            }),
-            json!({"status":"preview","scope_id":"s",
-                "adapters":[],"send_secrets":false,"resume":resume}),
-        );
-    }
-    assert_projection(
-        AdapterResponse::Approved(ApprovedResponse {
-            status: "approved".into(),
-            approvals: vec![
-                ApprovalOutcome::AlreadyApproved(AlreadyApproved {
-                    tool_id: "a".into(),
-                    status: "already_approved".into(),
-                }),
-                ApprovalOutcome::ResumedAlreadyApproved(ResumedAlreadyApproved {
-                    tool_id: "b".into(),
-                    status: "already_approved".into(),
-                    grant_id: "g1".into(),
-                }),
-                ApprovalOutcome::Approved(ApprovedApproval {
-                    tool_id: "c".into(),
-                    status: "approved".into(),
-                    grant_id: "g2".into(),
-                    secrets_grant_id: None,
-                }),
-                ApprovalOutcome::Approved(ApprovedApproval {
-                    tool_id: "d".into(),
-                    status: "approved".into(),
-                    grant_id: "g3".into(),
-                    secrets_grant_id: Some("secret-grant-reference".into()),
-                }),
-            ],
-        }),
-        json!({"status":"approved","approvals":[
-            {"tool_id":"a","status":"already_approved"},
-            {"tool_id":"b","status":"already_approved","grant_id":"g1"},
-            {"tool_id":"c","status":"approved","grant_id":"g2","secrets_grant_id":null},
-            {"tool_id":"d","status":"approved","grant_id":"g3","secrets_grant_id":"secret-grant-reference"}]}),
-    );
-}
-#[test]
-fn adapter_revoke_projection_preserves_nullable_tool_and_empty_lists() {
-    for (status, tool_id) in [
-        ("no_target", None),
-        ("revoked", Some("embedding".to_owned())),
-    ] {
-        assert_projection(
-            AdapterResponse::Revoked(ApprovalRevokeResponse {
-                status: status.into(),
-                tool_id: tool_id.clone(),
-                all: tool_id.is_none(),
-                revoked_tool_ids: vec![],
-                revoked_grant_ids: vec![],
-                pending_removed: false,
-            }),
-            json!({"status":status,
-                "tool_id":tool_id,"all":tool_id.is_none(),"revoked_tool_ids":[],
-                "revoked_grant_ids":[],"pending_removed":false}),
-        );
-    }
-}
-#[test]
-fn adapter_status_projection_preserves_arbitrary_persisted_json_leaves() {
-    for pending in [None, Some(json!({"extra":[null,7],"tool_id":false}))] {
-        let rows = vec![json!({"extra":"preserved"}), json!([1, null]), json!(false)];
-        assert_projection(
-            AdapterResponse::Status(ApprovalStatusResponse {
-                scope_id: Some("s".into()),
-                device_endpoints: vec![],
-                grants: vec![],
-                effective: vec![EffectiveApproval {
-                    grant_id: "g".into(),
-                    permitted: true,
-                    reason: None,
-                }],
-                scope_approvals: rows.clone(),
-                pending: pending.clone(),
-            }),
-            json!({"scope_id":"s",
-                "grants":[],"effective":[{"grant_id":"g","permitted":true,"reason":null}],
-                "scope_approvals":rows,"pending":pending}),
-        );
-    }
-}
+
 #[test]
 fn trust_projection_preserves_current_operation_strings_record_and_sentinels() {
     let legacy_record = json!({"version":1,"generation":4,"status":"active","digest":"digest",
@@ -634,75 +541,7 @@ fn c3d_legacy_projection_keeps_completion_out_of_body_and_preserves_independent_
         serde_json::to_vec(&expected).unwrap()
     );
 }
-#[test]
-fn adapter_projection_reuses_populated_grants_and_retains_domain_omission() {
-    use crate::grants::{GrantOperation, GrantRecord, GrantState, ScopedGrantBinding};
-    let binding = ScopedGrantBinding {
-        scope_id: "s".into(),
-        canonical_root: "scope/日本語".into(),
-        directory_identity: kio_core::management::DirectoryIdentity::Unix {
-            device: 1,
-            inode: 2,
-        },
-        membership_hash: "membership".into(),
-        tool_id: "tool".into(),
-        execution_mode: "online_api".into(),
-        tool_profile_hash: "profile".into(),
-        destination: "destination".into(),
-        credential_binding: "env:REFERENCE".into(),
-        trust_binding: "trust-digest".into(),
-        operation: GrantOperation::Network,
-    };
-    let expected_binding = json!({"scope_id":"s","canonical_root":PathBuf::from("scope/日本語"),
-        "directory_identity":{"platform":"unix","device":"0000000000000001","inode":"0000000000000002"},
-        "membership_hash":"membership","tool_id":"tool","execution_mode":"online_api",
-        "tool_profile_hash":"profile","destination":"destination","credential_binding":"env:REFERENCE",
-        "trust_binding":"trust-digest","operation":"network"});
-    assert_projection(
-        AdapterResponse::ApprovalPreview(ApprovalPreviewResponse {
-            status: "preview".into(),
-            scope_id: "s".into(),
-            adapters: vec![binding.clone()],
-            device_endpoints: vec![],
-            send_secrets: true,
-            resume: None,
-        }),
-        json!({"status":"preview","scope_id":"s","adapters":[expected_binding],"send_secrets":true,"resume":null}),
-    );
-    for activated_at in [None, Some("activated".to_owned())] {
-        let stored_binding = expected_binding.clone();
-        let mut grant = json!({"schema_version":1,"grant_id":"g","approval_id":"a","device_instance_id":"d",
-            "state":"active","binding":stored_binding,"created_at":"created"});
-        if let Some(date) = &activated_at {
-            grant["activated_at"] = json!(date);
-        }
-        let record = GrantRecord {
-            schema_version: 1,
-            grant_id: "g".into(),
-            approval_id: "a".into(),
-            device_instance_id: "d".into(),
-            state: GrantState::Active,
-            binding: crate::grants::GrantBinding::Scoped(binding.clone()),
-            disclosure: None,
-            parent_network_grant_id: None,
-            created_at: "created".into(),
-            activated_at,
-            revoked_at: None,
-        };
-        assert_projection(
-            ApprovalStatusResponse {
-                scope_id: Some("s".into()),
-                device_endpoints: vec![],
-                grants: vec![record],
-                effective: vec![],
-                scope_approvals: vec![],
-                pending: None,
-            },
-            json!({"scope_id":"s","grants":[grant],
-                "effective":[],"scope_approvals":[],"pending":null}),
-        );
-    }
-}
+
 #[test]
 fn repair_device_all_projection_preserves_nested_rebuild_and_empty_aggregate() {
     let result = ScopeRepairResult::All(ScopeRepairAll {

@@ -279,7 +279,7 @@ full NormalizedUnitObject を JCS CAS として確定する (per-.kio 重複容�
 各 unit の既存 prepared_hash / preparation_profile_hash、旧 gen の manifest 参照である。
 既存 manifest を書換えず、新 gen と旧 gen の unit_key 対応で新旧 hash を照合する。
 この可逆なローカル更新は外部送信や有料再生成の承認を与えない。
-後続の外部／有料処理には current grant、secret hold と [04 §5.4](04-pipeline.md) を適用する。
+後続の外部／有料処理には 端末の外部送信状態、秘密候補の保留 と [04 §5.4](04-pipeline.md) を適用する。
 
 **全文 view**: `objects/normalized/ab/cd/<raw64>.<tool64>.g<gen>.<manifest64>.md` は
 unit を決定論的に結合した **再生成可能な cache** である。現在の確定 manifest の
@@ -626,7 +626,7 @@ image capability がない profile の画像は理由付き Skipped とする（
 追記を許す。CPU/platform の認定 gate を設けず、OS 移動だけで再 embedding しない。
 `producer_fingerprint` は OS/arch、runtime library SHA-256、runtime version と semantic profile hash を
 各 vector の provenance に記録する。CPU/backend、threads も provenance として扱い、意味的 hash に入れない。
-価格、grant、取得場所/path、thread 数、priority、worker PID も意味的 identity 外である。
+価格、送信状態、取得場所/path、thread 数、priority、worker PID も意味的 identity 外である。
 profile は固定 runtime release の artifact set を bind し、実行 OS の library hash は producer 側で区別する。
 
 model/file、prompt/context、windowing、次元、正規化・集約、runtime の意味が変われば再 embedding を要する。
@@ -1155,7 +1155,7 @@ idle_threshold_seconds = 300     # 1..31536000
 `[embedding].external_send` は `text_and_images`（既定）または `text_only` の閉 enum。
 外部送信同意は text と image を含む。`text_only` は external-egress の未送信画像だけを
 Skipped(images_excluded_from_external_send) にし、local の画像処理と既存 vector の検索を許す。
-別の画像 grant/flag や grant migration は設けない。dispatch 直前の再確認と送信済み job の扱いは
+画像にも同じ端末の外部送信状態を適用する。dispatch 直前の再確認と送信済み job の扱いは
 [04-pipeline.md §5.1](04-pipeline.md) に従う。
 
 すべての設定は JSON Schema/TOML Schema で validate ([10-operations.md §11.3](10-operations.md))。

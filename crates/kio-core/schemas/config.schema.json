@@ -191,7 +191,6 @@
         "policy": {
           "type": "object",
           "properties": {
-            "allow_network": { "type": "boolean" },
             "max_input_bytes": { "type": "integer", "minimum": 1 },
             "offline_api": {
               "type": "object",

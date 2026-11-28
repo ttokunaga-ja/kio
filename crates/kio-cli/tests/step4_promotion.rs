@@ -52,11 +52,7 @@ fn json_success(dir: &TempDir, args: &[&str], online_mock: Option<&str>) -> Valu
 fn init(dir: &TempDir) {
     json_success(dir, &["init"], None);
     json_success(dir, &["ledger", "init"], None);
-    json_success(
-        dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-        Some("mock"),
-    );
+    json_success(dir, &["adapter", "external-send", "on"], Some("mock"));
 }
 
 fn head(dir: &TempDir) -> String {

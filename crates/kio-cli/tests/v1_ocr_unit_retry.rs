@@ -112,10 +112,7 @@ impl Fixture {
     fn prepare_pending_online_task(&self) {
         self.ok(&["init"], "mock");
         self.ok(&["ledger", "init"], "mock");
-        self.ok(
-            &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
-            "mock",
-        );
+        self.ok(&["adapter", "external-send", "on"], "mock");
         self.ok(&["index"], "mock");
     }
 

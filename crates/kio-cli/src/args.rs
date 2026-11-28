@@ -260,8 +260,6 @@ pub(crate) struct IndexArgs {
     #[arg(long)]
     pub(crate) yes: bool,
     #[arg(long)]
-    pub(crate) online: bool,
-    #[arg(long)]
     pub(crate) offline: bool,
     #[arg(long, conflicts_with = "batch")]
     pub(crate) realtime: bool,
@@ -285,8 +283,6 @@ pub(crate) struct ResumeArgs {
     pub(crate) recheck_budget: bool,
     #[arg(long)]
     pub(crate) override_budget: bool,
-    #[arg(long)]
-    pub(crate) online: bool,
     #[arg(long)]
     pub(crate) offline: bool,
     #[arg(long, conflicts_with = "batch")]
@@ -319,8 +315,6 @@ pub(crate) struct RetryArgs {
     #[arg(long, requires = "retry_authorization")]
     pub(crate) yes: bool,
     #[arg(long, conflicts_with_all = ["reset_violations", "resend_unknown"])]
-    pub(crate) online: bool,
-    #[arg(long, conflicts_with_all = ["reset_violations", "resend_unknown"])]
     pub(crate) offline: bool,
     #[arg(long, conflicts_with_all = ["batch", "reset_violations", "resend_unknown"])]
     pub(crate) realtime: bool,
@@ -341,47 +335,22 @@ pub(crate) struct AdapterArgs {
 }
 #[derive(Debug, Subcommand)]
 pub(crate) enum AdapterCommand {
-    /// Approve the current adapter destination and processing profile for this scope.
-    Approve(ApproveArgs),
-    /// Revoke future sends for one adapter or every adapter in this scope.
-    Revoke(RevokeArgs),
-    /// Inspect current approvals without modifying scope or device state.
-    Status(AdapterStatusArgs),
+    /// Control new external content sends on this device.
+    ExternalSend { state: ExternalSendState },
+    /// Confirm sending candidate-secret files in this scope to one recipient.
+    Secrets {
+        #[arg(long, value_name = "TOOL")]
+        send_secrets: String,
+    },
+    /// Inspect device permission and configured adapters.
+    Status,
     /// Manage the device-local CA used for authenticated offline peers.
     Trust(TrustArgs),
 }
-#[derive(Debug, Args)]
-#[group(required = true, multiple = false)]
-pub(crate) struct AdapterTargetArgs {
-    pub(crate) tool_id: Option<String>,
-    #[arg(long)]
-    pub(crate) all: bool,
-}
-#[derive(Debug, Args)]
-pub(crate) struct ApproveArgs {
-    #[command(flatten)]
-    pub(crate) target: AdapterTargetArgs,
-    /// Show exact destinations, profiles and permissions without granting them.
-    #[arg(long, conflicts_with = "yes")]
-    pub(crate) preview: bool,
-    /// Confirm the displayed explicit grant without prompting.
-    #[arg(long)]
-    pub(crate) yes: bool,
-    /// Resume this exact pending grant; revoked grants cannot be resumed.
-    #[arg(long, value_name = "GRANT_ID", conflicts_with = "all")]
-    pub(crate) resume: Option<String>,
-    /// Also authorize candidate-secret content for the selected adapters.
-    #[arg(long)]
-    pub(crate) send_secrets: bool,
-}
-#[derive(Debug, Args)]
-pub(crate) struct RevokeArgs {
-    #[command(flatten)]
-    pub(crate) target: AdapterTargetArgs,
-}
-#[derive(Debug, Args)]
-pub(crate) struct AdapterStatusArgs {
-    pub(crate) tool_id: Option<String>,
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum ExternalSendState {
+    On,
+    Off,
 }
 
 #[derive(Debug, Args)]
@@ -562,8 +531,6 @@ pub(crate) struct RepairCancelChildInitializationArgs {
 pub(crate) struct RepairRebuildDbArgs {
     #[arg(long, default_value = "standard", value_parser = parse_resource_tier)]
     pub(crate) resource_tier: app::ResourceTier,
-    #[arg(long, conflicts_with = "offline")]
-    pub(crate) online: bool,
     #[arg(long)]
     pub(crate) offline: bool,
     #[arg(long, conflicts_with = "batch")]
@@ -593,8 +560,6 @@ pub(crate) struct ReindexArgs {
     pub(crate) at: Option<String>,
     #[arg(long)]
     pub(crate) yes: bool,
-    #[arg(long, conflicts_with = "offline")]
-    pub(crate) online: bool,
     #[arg(long)]
     pub(crate) offline: bool,
     #[arg(long, conflicts_with = "batch")]
@@ -636,8 +601,6 @@ pub(crate) struct SearchArgs {
     pub(crate) offset: Option<u64>,
     #[arg(long, value_name = "TOKEN")]
     pub(crate) cursor: Option<String>,
-    #[arg(long, conflicts_with = "offline")]
-    pub(crate) online: bool,
     #[arg(long)]
     pub(crate) offline: bool,
 }
@@ -706,46 +669,19 @@ plain_from!(TagArgs => TagArgs { name, commit, delete });
 plain_from!(ExportArgs => ExportArgs { source, to, force, yes });
 plain_from!(RestoreArgs => RestoreArgs { source, paths, delete_missing, expected_head, preview, message });
 plain_from!(GcArgs => GcArgs { dry_run, yes, prune_unreachable });
-plain_from!(IndexArgs => IndexArgs { resource_tier, max_file_bytes, max_total_bytes, preview, yes, online, offline, realtime, batch });
-plain_from!(ResumeArgs => ResumeArgs { recheck_budget, override_budget, online, offline, realtime, batch });
-plain_from!(RetryArgs => RetryArgs { reset_violations, resend_unknown, yes, online, offline, realtime, batch });
+plain_from!(IndexArgs => IndexArgs { resource_tier, max_file_bytes, max_total_bytes, preview, yes, offline, realtime, batch });
+plain_from!(ResumeArgs => ResumeArgs { recheck_budget, override_budget, offline, realtime, batch });
+plain_from!(RetryArgs => RetryArgs { reset_violations, resend_unknown, yes, offline, realtime, batch });
 plain_from!(AbandonArgs => AbandonArgs { selector, yes });
-plain_from!(AdapterStatusArgs => AdapterStatusArgs { tool_id });
-impl From<AdapterTargetArgs> for app::AdapterTarget {
-    fn from(value: AdapterTargetArgs) -> Self {
-        match value.tool_id {
-            Some(tool_id) => Self::Tool(tool_id),
-            None => Self::All,
-        }
-    }
-}
-impl From<ApproveArgs> for app::ApproveArgs {
-    fn from(value: ApproveArgs) -> Self {
-        Self {
-            target: value.target.into(),
-            preview: value.preview,
-            yes: value.yes,
-            resume: value.resume,
-            send_secrets: value.send_secrets,
-        }
-    }
-}
-impl From<RevokeArgs> for app::RevokeArgs {
-    fn from(value: RevokeArgs) -> Self {
-        Self {
-            target: value.target.into(),
-        }
-    }
-}
 plain_from!(ReconcileArgs => ReconcileArgs {});
 plain_from!(PointerArgs => PointerArgs { pointer });
 plain_from!(EvidenceVerifyArgs => EvidenceVerifyArgs { pointer, batch, strict });
 plain_from!(EvidenceRetargetArgs => EvidenceRetargetArgs { pointer, at });
-plain_from!(RepairRebuildDbArgs => RepairRebuildDbArgs { resource_tier, online, offline, realtime, batch });
+plain_from!(RepairRebuildDbArgs => RepairRebuildDbArgs { resource_tier, offline, realtime, batch });
 plain_from!(RepairVerifyObjectsArgs => RepairVerifyObjectsArgs { prune_orphans, yes });
 plain_from!(RepairRegistryPruneArgs => RepairRegistryPruneArgs { yes });
 plain_from!(RepairCancelChildInitializationArgs => RepairCancelChildInitializationArgs { path, preview, yes, operation });
-plain_from!(ReindexArgs => ReindexArgs { resource_tier, regenerate, at, yes, online, offline, realtime, batch });
+plain_from!(ReindexArgs => ReindexArgs { resource_tier, regenerate, at, yes, offline, realtime, batch });
 plain_from!(PurgeArgs => PurgeArgs { path, raw_hash, reason, erase_tombstone, yes });
 
 impl From<SnapshotAction> for app::SnapshotAction {
@@ -838,9 +774,11 @@ impl From<RootArgs> for app::CommandRequest {
 impl From<AdapterCommand> for app::AdapterCommand {
     fn from(value: AdapterCommand) -> Self {
         match value {
-            AdapterCommand::Approve(args) => Self::Approve(args.into()),
-            AdapterCommand::Revoke(args) => Self::Revoke(args.into()),
-            AdapterCommand::Status(args) => Self::Status(args.into()),
+            AdapterCommand::ExternalSend { state } => {
+                Self::ExternalSend(matches!(state, ExternalSendState::On))
+            }
+            AdapterCommand::Secrets { send_secrets } => Self::Secrets(send_secrets),
+            AdapterCommand::Status => Self::Status,
             AdapterCommand::Trust(args) => Self::Trust(args.into()),
         }
     }
@@ -944,7 +882,6 @@ impl From<SearchArgs> for app::SearchArgs {
             limit: value.limit,
             offset: value.offset,
             cursor: value.cursor,
-            online: value.online,
             offline: value.offline,
         }
     }

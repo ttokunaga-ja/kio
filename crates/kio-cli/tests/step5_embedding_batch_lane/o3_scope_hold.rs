@@ -15,7 +15,7 @@ fn fresh_image_batch_cannot_bypass_another_member_sets_typed_contract_hold() {
         "capture_path": old_capture,
     })
     .to_string();
-    json(&dir, &pending, &["index", "--online"]);
+    json(&dir, &pending, &["index"]);
     let old_keys = submitted_keys(&old_capture);
     assert_eq!(old_keys.len(), 1);
     let foreign = kio_core::cas::hash_bytes(b"not the submitted text member");
@@ -81,7 +81,7 @@ fn fresh_image_batch_cannot_bypass_another_member_sets_typed_contract_hold() {
         "[embedding]\nexternal_send = \"text_only\"\n",
     )
     .unwrap();
-    json(&dir, &pending, &["index", "--online", "--realtime"]);
+    json(&dir, &pending, &["index", "--realtime"]);
     assert_eq!(
         held_attempt(),
         original_hold,
@@ -169,7 +169,7 @@ fn fresh_image_batch_cannot_bypass_another_member_sets_typed_contract_hold() {
             "KIO_TEST_GEMINI_BATCH",
             script_with_attribution(&dir, &new_job),
         )
-        .args(["--json", "index", "--online"])
+        .args(["--json", "index"])
         .output()
         .unwrap();
     let creates = std::fs::read_to_string(&capture)

@@ -13,8 +13,7 @@
   [10-operations.md §5.1](10-operations.md) に従う。
 - 知識の正本はフォルダごとの `.kio` にある。各 `.kio/index/sqlite.db` と central replica は、
   per-folder CAS / metadata から再構築できる検索用 projection であり、SQLite 単体は knowledge の正本ではない。
-- scope と外部送信の consent を機能させる。consent の宛先別単位は [07 §3](07-adapter-spec.md#3-ネットワーク送信原則と-opt-in-正本) に従い、
-  user/group ACL ではない。user/group ACL は v3 の要件である。
+- 外部送信は端末・OS ユーザー単位の既定 OFF とする。登録済みと今後登録する scope に適用する ([07 §3](07-adapter-spec.md))。
 - ignore されない新規子フォルダを自動発見し、`.kio` を作成して独立 scope として管理する。
   空フォルダも対象に含む。exact debounce/SLA と、一般的でない filesystem の対応範囲は未決である。
 
@@ -25,8 +24,8 @@
 
 ## 2. 正本と復旧
 
-知識と履歴、scope の所属・設定・承認の scope 側記録は folder-local `.kio` を正本とする。
-device の送信承認・実行設定・trust は端末の明示的な操作で設定する。registry と watcher queue は
+知識と履歴、scope の所属・設定は folder-local `.kio` を正本とする。
+端末の外部送信状態・秘密送信確認・実行設定・trust は端末の明示的な操作で設定する。registry と watcher queue は
 scope と作業ツリーから再構築できる。課金台帳、in-flight intent、provider 回復・照合記録の正本は端末に置く。
 この運用正本は再構築不能であり、`.kio` restore から reset せず、別途 backup と reconcile を行う。
 現行の backup 手順は [10-operations.md §7.5.2](10-operations.md) にある。

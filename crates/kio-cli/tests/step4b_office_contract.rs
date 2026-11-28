@@ -409,7 +409,7 @@ fn office_03_online_send_uses_converted_pdf() {
         .arg("--json")
         .assert()
         .success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
 
@@ -1175,7 +1175,7 @@ fn office_06_conversion_failure_contract_violation() {
         .arg("--json")
         .assert()
         .success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
     let status = json_success(&dir, &["status"]);
@@ -1260,7 +1260,7 @@ fn office_07_scanned_pdf_done_instance_is_not_drift() {
         .arg("--json")
         .assert()
         .success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
     kio(&dir, &["batch", "resume"])
@@ -1312,7 +1312,7 @@ fn p0_office_rejects_oversized_converted_input_before_send() {
         .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")
         .assert()
         .success();
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
     let capture = dir.path().join("captured-sent-media.txt");

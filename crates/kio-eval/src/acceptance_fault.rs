@@ -744,7 +744,7 @@ fn run_ledger_experiments(options: &FaultOptions, work: &Path) -> Result<(), Acc
             run_contract_mock(
                 options,
                 &device,
-                &["--json", "adapter", "approve", "--all", "--yes"],
+                &["--json", "adapter", "external-send", "on"],
             )?;
             run_contract_mock(options, &device, &["--json", "index", "--yes"])?;
         }

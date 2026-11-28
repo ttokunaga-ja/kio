@@ -92,11 +92,10 @@ Sensitive candidates (Tier B, 取り込み予定・要確認):
   api_tokens.md         filename matches *token*
 ```
 
-非対話環境では、承認済み scope または `--yes` / `--approve` のような明示オプションがない限り、`kio index` は失敗させる。
+非対話環境では、承認済み scope または `--yes`がない限り、`kio index` は失敗させる。
 
-承認記録には、少なくとも次を残す (**保存先 = `.kio/scope.json` の `scan_approval` key** — schema 検証
-対象 §11.3。adapter 単位の network opt-in 承認 `approvals[]` ([07-adapter-spec.md §3](07-adapter-spec.md))
-とは別 key)。
+ローカルスキャンの承認記録は `.kio/scope.json` の `scan_approval` に保存する。
+端末の外部送信状態と秘密送信確認は [07 §3](07-adapter-spec.md) に従う。
 
 ```text
 scope_id
@@ -234,7 +233,7 @@ Kio は検索インデックスだけでなく、原本ファイルを content-a
 # 3. Scope Registry (= cache only, NOT truth)
 
 Kio は二層構造をとる。知識内容、scope の所属、管理 policy の正本は各フォルダ直下の `.kio` に閉じる。
-ただし device-private な egress grant / trust と中央 ledger は別の運用正本であり、scope のコピーや
+ただし device-private な 外部送信状態・秘密送信確認・trust と中央 ledger は別の運用正本であり、scope のコピーや
 registry から再構築しない。device-local な scope_registry と global aggregator は検索キャッシュに過ぎない。
 
 ```
@@ -379,7 +378,7 @@ OCR、document/query embedding、rerank は送信 admission の直前に、watch
 v1 の到達要求は、ignore されない全子フォルダ（空フォルダを含む）を自動発見し、`.kio` を自動作成して
 独立 scope として管理できることである。root からの native OS event を契機に reconciliation し、手動
 `kio index` は同じ engine を使う。起動・再接続・event overflow の後と定期 fallback は rescan して
-取りこぼしから回復する。event stream は最適化であり egress grant を与えず、directory size/mtime は再帰的な
+取りこぼしから回復する。event stream は最適化であり 送信状態を変更せず、directory size/mtime は再帰的な
 完全性の証明ではない。子作成専用の遅延保証と一般的でない filesystem の対応範囲は未確定である。
 照合の既定値は [変更検知](12-change-detection.md#4-再照合と中断からの復旧) を参照する。
 
@@ -392,7 +391,7 @@ v1 の到達要求は、ignore されない全子フォルダ（空フォルダ�
 kio init は利用者が選んだ root の .kio だけを作る
 kio index / watch の reconciliation は、空を含む eligible な直接 child を retained handle で作成・再検証する
 独立 root、policy 除外、identity 不一致、symlink / junction / reparse point は child に採用しない
-child の管理開始は egress grant を作らない
+child の管理開始は 端末の送信状態を変更しない
 ```
 
 親のローカル管理許可は、空を含む将来の非除外の子にも適用する。子の管理可否は、明示 root までの
@@ -882,7 +881,7 @@ manifest/normalized-unit/embedding/未公開tool-lockのdiagnostic candidateも�
 Batch recovery の専用鍵は `$XDG_DATA_HOME/kio/batch-recovery-key` の private 32 bytes であり、
 `cursor-key` と共用しない。central ledger とこの鍵を同じ運用時点で private（保管時は暗号化）backup する。
 既存の `kio ledger backup` artifact に鍵は同梱されないため、鍵は別途 protected backup として保持する。
-`.kio` backup、tool profile、send grant、通常 JSON 出力へ鍵または recovery HMAC をコピーしない。
+`.kio` backup、tool profile、通常 JSON 出力へ鍵または recovery HMAC をコピーしない。
 credential rotation 前に pending job と terminal cleanup を drain する。鍵が欠落し、versioned recovery scope を
 持つ未解決行がある場合は自動再生成せず停止する。元の authorized credential / private key を復元するか、
 明示 `kio batch abandon` で未解決行を扱う。残骸 cleanup が未確認の行は引き続き保持されるため、
@@ -1010,7 +1009,7 @@ current reader は [05-runtime.md §2](05-runtime.md) の値域だけを受理�
 
 継承した Unix FD は `/dev/fd/N` を owner-private な 0700 root として一度だけ import する。以後の suffix は
 その retained root から NOFOLLOW で開き、diagnostic path は再 open しない。Linux の SQLite はその FD を複製して得た owned FD で
-開く。これは device authority、grant、trust、ledger の内部境界であり、通常の利用者 CLI path の意味や
+開く。これは device authority、外部送信状態、trust、ledger の内部境界であり、通常の利用者 CLI path の意味や
 引数を変更しない。
 
 R23 の Markdownize / Embedding Adapter は Kio 同梱の built-in target のみを実行し、
@@ -1019,7 +1018,7 @@ R23 の Markdownize / Embedding Adapter は Kio 同梱の built-in target のみ
 最低限必要な制御:
 
 ```text
-allow_network
+端末の外部送信状態
 scope 内の入力に限定
 max_input_bytes
 実効タイムアウト
@@ -1030,9 +1029,8 @@ secret redaction
 これらの policy の強制モデル (宣言 + 監査であって sandbox 保証ではないこと) は
 [07-adapter-spec.md §7.1](07-adapter-spec.md) を正本とする。
 
-オンライン Adapter は、明示 opt-in なしにファイル内容を送信してはならない。opt-in の
-単位（外部宛先／loopback の区別）・寿命・revoke は [07-adapter-spec.md §3](07-adapter-spec.md) を
-正本とする。初回スキャン preview でも、network transmission policy を表示する。
+外部送信は端末の送信状態と宛先区分に従う。loopback の扱いと送信済み Batch の回収は
+[07-adapter-spec.md §3](07-adapter-spec.md) を正本とする。
 
 ---
 
@@ -1083,16 +1081,16 @@ Adapter が `incremental_update` capability を宣言しない場合は、Kio �
 
 ```text
 kio batch retry --resend-unknown <scope/adapter/input_hash/tool_profile_hash> --yes
-kio batch resume --online
+kio batch resume
 ```
 
 前者は監査を記録して、その current policy / profile / 入力でなお送信可能な対象だけに一度の新しい相 1 を
-許可する。provider 送信はしない。後者が current policy、Adapter grant、secret grant、予算を再検査して
+許可する。provider 送信はしない。後者が current policy、端末の送信状態、秘密送信確認、予算を再検査して
 fresh reservation で初めて送信する。OCR の送信は Full を選ぶが、partial task では既に失敗した unit subset
 だけを対象にし、既存の immutable done unit を置換しない。以前の `unknown_settled` 課金は保持する。embedding では明示した入力の content group を単位とする。
 
 これは既知 Batch job の結果再収集とは別である。Batch job / output が既知でローカル保存だけが失敗した場合は
-`kio batch resume --online` で同じ output を再収集し、新しい job・予約・`--resend-unknown` 承認は作らない。Mistral OCR の sync と Batch は同じ画像・応答の
+`kio batch resume` で同じ output を再収集し、新しい job・予約・`--resend-unknown` 承認は作らない。Mistral OCR の sync と Batch は同じ画像・応答の
 受入条件に従う。既知 Batch 結果の画像 CAS 保存に失敗した場合は、provider 応答の拒否と区別して
 `KIO-E-BATCH-RESULT-STORE-001` を返し、job と予約を保つ。
 
@@ -1168,7 +1166,8 @@ evidence 指定では履歴に記録された派生物の profile と世代も�
 
 validation 失敗は exit code 2 で停止し、`KIO-E-CONFIG-SCHEMA-001` を返す。schema は semver で版管理する。format change は新しい current version を選択するが、migration / old-version read-only / dual-read を定義しない (§11.5)。
 
-`scope.schema.json` は少なくとも次の key を定義する: `scope_id` (required)・子 `.kio` リンク ([03-data-model.md §2](03-data-model.md))・`scan_approval` (optional — §1 の取り込み承認記録。required field は §1 の記録一覧と一致)・`approvals[]` (optional — 外部宛先の adapter 単位 network opt-in（loopback の通常承認は 07 §3.1 の device record）。要素の required field = scope_id / tool_id / execution_mode / tool_profile_hash / approved_at / approval_method / status (`active` | `revoked`)、status=revoked の行は revoked_at も必須 — [07-adapter-spec.md §3](07-adapter-spec.md))・`approval_pending` (optional — 外部宛先の中断した明示承認の監査・診断記録。単一 object で、存在する場合の required field = scope_id / tool_id / execution_mode / tool_profile_hash / approved_at / approval_method。pending は active 行を作らず、自動 publish・cleanup・監査値補完の対象にしない。次の送信には fresh な明示承認が必要)・`approvals_initialized` (optional boolean — 承認 lifecycle の監査状態。行の有効化、初回例外、または自動 materialize の根拠にはしない)。これらの更新は retained store lock と束縛済み metadata handle による serialized compare/write で行う。atomic rename は検証済み bytes の publication 手段であって CAS ではない。**`approval_pending` key 全体の不在は valid で pending intent 無しを表す。一方、存在する pending の required field 欠落・型不正は schema error / fail-closed** である。`approvals[]` が存在する場合の各行も同じく strict に検証し、`status` 欠落行は送信を許可しない (既定値で active と読む経路は持たない)。**未知 key は schema error** (fail-closed)。この schema validation は `kio_format_version == KIO_FORMAT_VERSION` の完全一致判定より後に走る。missing / non-string / malformed / older / newer / unknown を含む non-current store は schema validation へ進めず `KIO-E-STORE-VERSION-001` / exit 8 で全 command が拒否する。`approvals[]`・`approval_pending`・`approvals_initialized` の**全て**を欠く current-version scope.json は valid であり、欠落 = 当該承認なしとして扱う。
+`scope.schema.json` は scope の ID、所属とローカルスキャン記録などの構造を定義する。
+未知 key は schema error とする。format version の完全一致を先に検証する。
 
 scope の設定は `config.schema.json` で検証する。chunking の分割規則と Markdownize のしきい値は実装が管理する。
 

@@ -163,7 +163,7 @@ fn write_image_search_config(dir: &TempDir, search: &str) {
 }
 
 fn index_figure_alias(dir: &TempDir) {
-    kio(dir, &["index", "--online", "--json"])
+    kio(dir, &["index", "--json"])
         .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")
         .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
         .assert()
@@ -173,7 +173,7 @@ fn index_figure_alias(dir: &TempDir) {
         .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
         .assert()
         .success();
-    kio(dir, &["index", "--online", "--json"])
+    kio(dir, &["index", "--json"])
         .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")
         .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
         .assert()
@@ -963,7 +963,7 @@ fn o3_image_remote_revoke_refuses_cached_query_without_resend_or_result_payloads
     .unwrap();
     // Preserve the real native typed source owner; no user link confers image authority.
     json_success_embed(dir, "mock", &["index", "--offline"]);
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     let trace = dir.path().join("image-revoke.trace");
     let control = success(
         dir,
@@ -1010,7 +1010,7 @@ fn o3_image_remote_revoke_refuses_cached_query_without_resend_or_result_payloads
     );
     let (cursor, _) = token(dir, &first);
     assert_eq!(first["resolved_mode"], "image");
-    json_success_embed(dir, "mock", &["adapter", "revoke", "gemini_embedding_2"]);
+    json_success_embed(dir, "mock", &["adapter", "external-send", "off"]);
     let frozen_trace = traces(&trace);
     let frozen_ledger = ledger_leaves(dir);
     for (attempt, args) in [

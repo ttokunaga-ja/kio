@@ -1016,10 +1016,7 @@ pub(crate) fn resolve_cursor_exec_scopes(
 /// expressible as clap attributes stay here.
 ///
 /// One deliberate behavior change: a repeated flag is now last-wins (booleans
-/// are idempotent) instead of a "may be specified once" usage error. That
-/// matches every clap-declared command in this CLI — `kio index --online
-/// --online` has always been accepted — so this removes an inconsistency
-/// rather than introducing one.
+/// are idempotent) instead of a "may be specified once" usage error.
 pub(crate) fn parsed_search(args: SearchArgs) -> Result<ParsedSearch> {
     let Some(query) = args.query else {
         return Err(KioError::invalid_usage("search query is required"));
@@ -1068,7 +1065,6 @@ pub(crate) fn parsed_search(args: SearchArgs) -> Result<ParsedSearch> {
         offset: args.offset,
         cursor: args.cursor,
         time_selector_flags,
-        online: args.online,
         offline: args.offline,
     })
 }

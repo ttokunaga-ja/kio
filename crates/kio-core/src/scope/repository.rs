@@ -407,7 +407,7 @@ impl Repository {
 
     pub(super) fn metadata_text(&self, leaf: &str, max_bytes: u64) -> Result<String> {
         let bytes =
-            super::approvals::read_private_metadata(&self.store_directory()?, leaf, max_bytes)?;
+            super::metadata::read_private_metadata(&self.store_directory()?, leaf, max_bytes)?;
         String::from_utf8(bytes).map_err(|_| KioError::schema(format!("{leaf} must be UTF-8")))
     }
 
@@ -517,110 +517,6 @@ impl Repository {
             (Err(error), _) => Err(error),
             (Ok(_), Err(error)) => Err(error),
             (Ok(()), Ok(())) => Ok(()),
-        }
-    }
-
-    /// Read approval state through this repository's retained `.kio`
-    /// capability. The public `.kio` binding is checked both before and after
-    /// the read so a replaced scope cannot be silently treated as this one.
-    pub fn read_network_approvals(&self) -> Result<Vec<Value>> {
-        self.with_retained_scope_approval_read(network_approvals_from_value)
-    }
-
-    /// Whether this retained scope has recorded an approval lifecycle.
-    pub fn network_approvals_initialized(&self) -> Result<bool> {
-        self.with_retained_scope_approval_read(network_approvals_initialized_from_value)
-    }
-
-    /// Return the one pending approval intent from the retained scope.
-    pub fn read_network_approval_pending(&self) -> Result<Option<Value>> {
-        self.with_retained_scope_approval_read(network_approval_pending_from_value)
-    }
-
-    /// Test a strict active approval row against the retained scope.
-    pub fn network_approval_active(
-        &self,
-        tool_id: &str,
-        execution_mode: &str,
-        tool_profile_hash: &str,
-    ) -> Result<bool> {
-        self.with_retained_scope_approval_read(|value| {
-            network_approval_active_from_value(value, tool_id, execution_mode, tool_profile_hash)
-        })
-    }
-
-    /// Test whether this retained scope has any active row for `tool_id`.
-    pub fn network_approval_row_present(&self, tool_id: &str) -> Result<bool> {
-        self.with_retained_scope_approval_read(|value| {
-            network_approval_row_present_from_value(value, tool_id)
-        })
-    }
-
-    /// Durably record an approval intent through the retained store boundary.
-    pub fn write_network_approval_pending(&self, pending: Value) -> Result<()> {
-        self.with_retained_scope_approval_write(|directory| {
-            write_network_approval_pending_in_directory(directory, pending)
-        })
-    }
-
-    /// Publish a pending approval only when the retained current state still
-    /// equals `expected_pending`.
-    pub fn publish_network_approval(
-        &self,
-        row: Value,
-        expected_pending: Option<&Value>,
-    ) -> Result<()> {
-        self.with_retained_scope_approval_write(|directory| {
-            publish_network_approval_in_directory(directory, row, expected_pending)
-        })
-    }
-
-    /// Revoke matching approval rows and any matching pending intent through
-    /// the retained store boundary.
-    pub fn revoke_network_approval(
-        &self,
-        tool_id: Option<&str>,
-        revoked_at: &str,
-    ) -> Result<NetworkRevokeOutcome> {
-        self.with_retained_scope_approval_write(|directory| {
-            revoke_network_approval_in_directory(directory, tool_id, revoked_at)
-        })
-    }
-
-    fn with_retained_scope_approval_read<T>(
-        &self,
-        operation: impl FnOnce(&Value) -> Result<T>,
-    ) -> Result<T> {
-        self.validate_store_authority()?;
-        let result = (|| {
-            let directory = self.store_directory()?;
-            let value = read_bound_scope_json_value(&directory)?;
-            operation(&value)
-        })();
-        let authority_after = self.validate_store_authority();
-        match (result, authority_after) {
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-            (Ok(value), Ok(())) => Ok(value),
-        }
-    }
-
-    fn with_retained_scope_approval_write<T>(
-        &self,
-        operation: impl FnOnce(&StoreDirectory) -> Result<T>,
-    ) -> Result<T> {
-        self.validate_store_authority()?;
-        let _lock = self.lock_store_in_session(&self.lock_session)?;
-        self.validate_store_authority()?;
-        let result = (|| {
-            let directory = self.store_directory()?;
-            operation(&directory)
-        })();
-        let authority_after = self.validate_store_authority();
-        match (result, authority_after) {
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-            (Ok(value), Ok(())) => Ok(value),
         }
     }
 }

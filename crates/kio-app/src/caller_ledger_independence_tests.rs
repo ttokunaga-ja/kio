@@ -29,7 +29,7 @@ fn request(caller: Caller) -> CommandRequest {
             command: Some(BatchCommand::Resume(ResumeArgs {
                 recheck_budget: false,
                 override_budget: false,
-                online: false,
+
                 offline: false,
                 realtime: false,
                 batch: false,
@@ -38,7 +38,7 @@ fn request(caller: Caller) -> CommandRequest {
         Caller::Rebuild => CommandRequest::Repair(RepairArgs {
             operation: RepairOperation::RebuildDb(RepairRebuildDbArgs {
                 resource_tier: kio_core::error::ResourceTier::Standard,
-                online: false,
+
                 offline: false,
                 realtime: false,
                 batch: false,
@@ -71,7 +71,7 @@ fn fixture() -> PrivateTempDir {
             max_total_bytes: None,
             preview: false,
             yes: true,
-            online: false,
+
             offline: true,
             realtime: false,
             batch: false,

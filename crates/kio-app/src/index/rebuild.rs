@@ -1,9 +1,8 @@
-use crate::approvals;
 use crate::egress::SECRETS_TIER_B_HOLD;
 use crate::embedding::plan::selected_embedding_contexts;
 use crate::embedding_owners;
 use crate::embedding_owners::RetainedEmbeddingChunk;
-use crate::grants;
+use crate::external_send;
 use crate::historical_reindex::RetainedNormalizedInstance;
 use crate::historical_reindex::pinned_manifest;
 use crate::historical_reindex::retained_history_instances_for_roots;
@@ -2230,13 +2229,12 @@ fn build_sqlite_index_at(
     let expected_embedding_profile = locked_embedding.as_ref().map(embedding_profile_summary);
     let secrets_allowed = match locked_embedding.as_ref() {
         Some(entry) if persisted_embedding_is_local_library(entry) => true,
-        Some(entry) => approvals::allowed(
+        Some(entry) => external_send::secrets_allowed(
             adapter_settings,
             repository,
-            approvals::AdapterRole::Embedding,
+            external_send::AdapterRole::Embedding,
             &entry.tool_id,
             &entry.profile_hash,
-            grants::GrantOperation::SendSecrets,
         )?,
         None => false,
     };

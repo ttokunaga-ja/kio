@@ -61,7 +61,7 @@ fn ignored_historical_owner_never_submits_or_reserves_a_new_embedding_job() {
     std::fs::write(dir.path().join(".kioignore"), "history.md\n").unwrap();
     std::fs::remove_file(dir.path().join("history.md")).unwrap();
     kio(&dir)
-        .args(["adapter", "approve", "gemini_embedding_2", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
 
@@ -74,7 +74,7 @@ fn ignored_historical_owner_never_submits_or_reserves_a_new_embedding_job() {
     .to_string();
     kio(&dir)
         .env("KIO_TEST_GEMINI_BATCH", script)
-        .args(["reindex", "--at", &head, "--online"])
+        .args(["reindex", "--at", &head])
         .assert()
         .success();
 

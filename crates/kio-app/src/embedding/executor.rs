@@ -140,9 +140,7 @@ pub(crate) fn generate_scope_embeddings(
 
     // Embedding online opt-in is the embedding adapter's own (L4), not a
     // ride-along on the markdownize approval. `--offline` forces enqueue-only;
-    // N7: `--online` now reaches the embedding adapter too (was ignored).
-    let online =
-        embedding_online_allowed(adapter_settings, repo, args.offline, args.online, args.yes)?;
+    let online = embedding_online_allowed(adapter_settings, repo, args.offline)?;
     // R11-2: return the enrichment outcome (was discarded) so `run_index` can disclose
     // it and raise the exit code on auth/budget-pause.
     run_embedding_enrichment(ctx, repo, online, false, false, replay)
@@ -488,7 +486,7 @@ fn run_embedding_enrichment_for_instances(
     // N1a: partition off chunks whose raw file is a Tier B (candidate-secret)
     // document without a `--send-secrets` approval. Their embedding tasks are held
     // (Paused `secrets_tier_b_hold`, visible in `kio status`) and never enter the
-    // send pipeline, so `index --online` / `batch resume` cannot ship their text
+    // send pipeline, so `index` / `batch resume` cannot ship their text
     // to the embedding API. Approval moves them back into `sendable`.
     let (held, sendable): (Vec<EmbeddableChunk>, Vec<EmbeddableChunk>) =
         pending.into_iter().partition(|chunk| {
