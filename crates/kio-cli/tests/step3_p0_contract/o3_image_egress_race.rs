@@ -29,7 +29,7 @@ fn run_reserved_image(change_policy: bool) {
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_only\"\n");
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     let before = json_success_embed(dir, "mock", &["status"]);
     let images = tasks_of_type(&before, "embedding")
         .into_iter()
@@ -98,7 +98,7 @@ fn run_reserved_image(change_policy: bool) {
         .env("KIO_TEST_DURABILITY_POINT", "embedding_reserved")
         .env("KIO_TEST_DURABILITY_READY", &ready)
         .env(TASK_TRACE, &trace)
-        .args(["index", "--online", "--realtime", "--json"])
+        .args(["index", "--realtime", "--json"])
         .stdout(fs::File::create(&stdout_path).unwrap())
         .stderr(fs::File::create(&stderr_path).unwrap())
         .spawn()
@@ -233,7 +233,7 @@ fn run_reserved_image(change_policy: bool) {
         );
     }
     let settled = o2_golden_ledger_rows(dir);
-    kio(dir, &["index", "--online", "--realtime", "--json"])
+    kio(dir, &["index", "--realtime", "--json"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env(TASK_TRACE, &trace)
         .output()

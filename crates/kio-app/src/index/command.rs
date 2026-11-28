@@ -1,4 +1,3 @@
-use crate::approvals;
 use crate::commands::IndexArgs;
 use crate::commands::ReindexArgs;
 use crate::discovery;
@@ -6,7 +5,6 @@ use crate::egress::active_markdownize_profile_for;
 use crate::egress::embedding_online_allowed;
 use crate::egress::markdown_output_ref_for_profile;
 use crate::egress::materialize_tool_lock;
-use crate::egress::persistent_network_allowed;
 use crate::egress::record_quarantine_candidates;
 use crate::egress::release_markdownize_secret_holds;
 use crate::egress::secrets_send_approved;
@@ -17,6 +15,7 @@ use crate::embedding::admission::{embedding_execution, embedding_is_online};
 use crate::embedding::batch::poll_batch_embedding_jobs;
 use crate::embedding::executor::generate_scope_embeddings;
 use crate::embedding::executor::run_embedding_enrichment;
+use crate::external_send;
 use crate::gc;
 use crate::historical_reindex;
 use crate::index::chunk_ledger::ensure_purge_epoch_initialized;
@@ -168,7 +167,7 @@ struct IndexPublishedWork {
     status: String,
     approval_method: String,
     network_allowed: bool,
-    network_opt_in: bool,
+    external_send_hold_reason: Option<&'static str>,
     pending_online_tasks: usize,
     paused_tasks: usize,
     failed_files: usize,
@@ -196,7 +195,7 @@ impl IndexPublishedWork {
             status: self.status,
             approval_method: self.approval_method,
             network_allowed: self.network_allowed,
-            network_opt_in: self.network_opt_in,
+            external_send_hold_reason: self.external_send_hold_reason,
             pending_online_tasks: self.pending_online_tasks,
             paused_tasks: self.paused_tasks,
             failed_files: self.failed_files,
@@ -495,17 +494,12 @@ fn run_index_for_repo_inner(
     let repo = &archive_repo;
     let adapter_settings = ctx.settings;
 
-    if args.online && args.offline {
-        return Err(KioError::invalid_usage(
-            "--online and --offline are mutually exclusive",
-        ));
-    }
     // Shared by explicit invocations and retained internal child runs, including
     // preview. Admission precedes GC, writer acquisition and recovery writes.
     let admission_policy = admit_scope_writer(repo)?;
     // Scope identity conflicts matter to local publication and replication as
     // well as paid sends. Check an owned read-only registry snapshot before
-    // GC recovery, grants or any index mutation can begin.
+    // GC recovery or any index mutation can begin.
     if !args.preview {
         crate::scope_access::validate_writer_registration(ctx.cwd(), repo)?;
     }
@@ -558,7 +552,6 @@ fn run_index_for_repo_inner(
             ScanPreviewRequest {
                 scope_path: repo.root().display().to_string(),
                 include_raw_hashes: false,
-                require_network_approval: !args.offline,
             },
             preview_stages.clone(),
         )?;
@@ -611,7 +604,6 @@ fn run_index_for_repo_inner(
                         ScanPreviewRequest {
                             scope_path: child.path.clone(),
                             include_raw_hashes: false,
-                            require_network_approval: !args.offline,
                         },
                         parent_case,
                     )
@@ -658,18 +650,10 @@ fn run_index_for_repo_inner(
         });
     }
 
-    // An explicit network request must not silently turn into an offline
-    // success. Check before writer recovery, grants, ledgers or task mutation.
-    if args.online && !approvals::any_network_allowed(adapter_settings, repo)? {
-        return Err(KioError::invalid_usage(
-            "online indexing requires an active external-send approval for this scope",
-        ));
-    }
-
     // M1(a): serialize every mutating index path against concurrent
     // index/repair/reindex (05 §6).  The preview above intentionally runs
     // without this writer lock; therefore the write path acquires it first and
-    // only then constructs a fresh preview, binding approvals and writes to the
+    // only then constructs a fresh preview, binding writes to the
     // current tree rather than a stale pre-lock observation. The lock is
     // reentrant, so the internal auto-snapshot re-acquisition does not deadlock.
     let admission_lock = repo.lock_store_in_session(repo.lock_session())?;
@@ -688,7 +672,6 @@ fn run_index_for_repo_inner(
         ScanPreviewRequest {
             scope_path: repo.root().display().to_string(),
             include_raw_hashes: true,
-            require_network_approval: !args.offline,
         },
         repo.object_store().record_stages()?,
     )?;
@@ -710,7 +693,7 @@ fn run_index_for_repo_inner(
         let secrets_approved = secrets_send_approved(
             adapter_settings,
             repo,
-            approvals::AdapterRole::Markdown,
+            external_send::AdapterRole::Markdown,
             &markdown_profile.adapter_id,
             &markdown_profile.tool_profile_hash,
         );
@@ -922,8 +905,13 @@ fn run_index_for_repo_inner(
         status: if outcome.noop { "noop" } else { "indexed" }.to_owned(),
         approval_method: if args.yes { "yes" } else { "existing" }.to_owned(),
         network_allowed: index_result.network_allowed,
-        network_opt_in: markdown_planning_ready
-            && persistent_network_allowed(adapter_settings, repo)?,
+        external_send_hold_reason: if args.offline {
+            Some("offline")
+        } else if !external_send::enabled(ctx.control)? {
+            Some("external_send_off")
+        } else {
+            None
+        },
         pending_online_tasks: index_result.pending_online_tasks,
         paused_tasks: index_result.paused_tasks + enrichment.paused,
         failed_files: index_result.failed_files,
@@ -2037,7 +2025,6 @@ fn record_scan_path_changes(
         ScanPreviewRequest {
             scope_path: repo.root().display().to_string(),
             include_raw_hashes: false,
-            require_network_approval: false,
         },
         stages.clone(),
     )?;
@@ -2118,7 +2105,6 @@ fn run_reindex_response(ctx: &Invocation<'_>, args: ReindexArgs) -> Result<Reind
         at: args.at.clone(),
         force: args.regenerate,
         yes: args.yes,
-        online: args.online,
         offline: args.offline,
     };
     let lane_override = LaneOverride::new(args.realtime, args.batch);
@@ -2205,7 +2191,7 @@ fn run_reindex_response(ctx: &Invocation<'_>, args: ReindexArgs) -> Result<Reind
             &store,
             crate::batch::command::recheck_resource_limit,
         )?;
-        return historical_reindex::run(ctx, &repo, at, parsed.online, parsed.offline);
+        return historical_reindex::run(ctx, &repo, at, parsed.offline);
     }
     crate::index::pipeline::retry_local_extractions(ctx, &repo, &store, args.resource_tier)?;
     let head = repo
@@ -2236,7 +2222,6 @@ fn run_reindex_response(ctx: &Invocation<'_>, args: ReindexArgs) -> Result<Reind
         ScanPreviewRequest {
             scope_path: repo.root().display().to_string(),
             include_raw_hashes: true,
-            require_network_approval: false,
         },
         repo.object_store().record_stages()?,
     )?;
@@ -2381,16 +2366,7 @@ fn run_reindex_response(ctx: &Invocation<'_>, args: ReindexArgs) -> Result<Reind
     // embedding adapter's opt-in; offline this enqueues Embedding tasks so
     // `index_status` reports the pending enrichment instead of falsely showing
     // enriched_ratio = 1.0 (the tasks would otherwise never be created).
-    // QA31 (docs/06-cli-spec.md §1): `--force`'s `--online`/
-    // `--offline` now reach this pass instead of the hard-coded
-    // `(false, false, false)` this used to pass unconditionally.
-    let embedding_online = embedding_online_allowed(
-        adapter_settings,
-        &repo,
-        parsed.offline,
-        parsed.online,
-        false,
-    )?;
+    let embedding_online = embedding_online_allowed(adapter_settings, &repo, parsed.offline)?;
     // R11-2: keep the enrichment ExecOutcome (was discarded) so a new-generation
     // embedding auth/budget-pause is disclosed and raises the exit (result on stdout).
     let enrichment = run_embedding_enrichment(

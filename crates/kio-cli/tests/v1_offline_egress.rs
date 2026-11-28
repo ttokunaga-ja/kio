@@ -87,7 +87,7 @@ impl Fixture {
             .unwrap();
         }
         fixture.ok_with_env(
-            &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
+            &["adapter", "external-send", "on"],
             &[("KIO_TEST_MISTRAL_OCR", "mock")],
         );
         fixture.ok_with_env(&["index"], &[("KIO_TEST_MISTRAL_OCR", "mock")]);

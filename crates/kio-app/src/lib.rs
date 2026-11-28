@@ -55,7 +55,6 @@ mod scope_commands;
 mod settings;
 mod snapshot_history;
 
-mod approvals;
 mod batch_recovery_key;
 #[cfg(test)]
 mod contextual_embedding_tests;
@@ -63,11 +62,11 @@ mod cursor_key;
 mod discovery;
 mod embedding_owners;
 mod export;
+mod external_send;
 #[cfg(test)]
 mod test_support;
 
 mod gc;
-mod grants;
 mod historical_reindex;
 mod image_authority;
 mod image_ingest;
@@ -142,7 +141,7 @@ fn execute_with_index_origin(
                 | commands::WatchCommand::Service(_),
             ..
         }) | Command::Adapter(AdapterArgs {
-            command: Some(AdapterCommand::Revoke(_) | AdapterCommand::Trust(_)),
+            command: Some(AdapterCommand::ExternalSend(_) | AdapterCommand::Trust(_)),
         }) | Command::Model(_)
             | Command::Ledger(LedgerArgs {
                 command: Some(
@@ -276,9 +275,6 @@ mod terminal_embedding_cleanup_tests;
 
 #[cfg(test)]
 mod batch_recovery_binding_tests;
-
-#[cfg(test)]
-mod network_approval_tests;
 
 #[cfg(test)]
 mod batch_ocr_tests;

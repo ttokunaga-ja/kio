@@ -87,14 +87,12 @@ pub fn run_a04(options: &LocalTrustOptions) -> Result<AcceptanceReceipt, Accepta
         ],
     )?;
 
-    // Approval itself is scoped consent, not a transport probe.  Grant B while
-    // A is the active anchor so the following index must reach the real TLS
-    // client and reject B's untrusted certificate before it writes a body.
+    // Enable HTTPS sends before testing the authenticated peer boundary.
     json_ok(
         &options.binary,
         &private,
         Some(&scope),
-        &["adapter", "approve", TOOL_ID, "--yes"],
+        &["adapter", "external-send", "on"],
     )?;
 
     // A CA which does not authenticate the configured peer must fail in TLS,
@@ -102,16 +100,9 @@ pub fn run_a04(options: &LocalTrustOptions) -> Result<AcceptanceReceipt, Accepta
     failed_after_tls_without_body(&options.binary, &private, &scope, &peer_b, "untrusted peer")?;
 
     configure(&private, peer_a.url())?;
-    json_ok(
-        &options.binary,
-        &private,
-        Some(&scope),
-        &["adapter", "approve", TOOL_ID, "--yes"],
-    )?;
     successful_request(&options.binary, &private, &scope, &peer_a)?;
 
-    // Rotation changes the runtime trust binding and cannot revive A's scope
-    // grant.  B sees no body until its own explicit scoped approval.
+    // Rotate the managed CA and exercise the peer authenticated by the new CA.
     json_ok(
         &options.binary,
         &private,
@@ -126,23 +117,9 @@ pub fn run_a04(options: &LocalTrustOptions) -> Result<AcceptanceReceipt, Accepta
         ],
     )?;
     configure(&private, peer_b.url())?;
-    failed_without_body(
-        &options.binary,
-        &private,
-        &scope,
-        &peer_b,
-        "rotated unapproved peer",
-    )?;
-    json_ok(
-        &options.binary,
-        &private,
-        Some(&scope),
-        &["adapter", "approve", TOOL_ID, "--yes"],
-    )?;
     successful_request(&options.binary, &private, &scope, &peer_b)?;
 
-    // Reusing the original CA and endpoint is the important lifecycle case:
-    // a matching old grant must remain dead after A -> B -> A.
+    // Returning to the original CA uses the new trust generation.
     json_ok(
         &options.binary,
         &private,
@@ -157,19 +134,6 @@ pub fn run_a04(options: &LocalTrustOptions) -> Result<AcceptanceReceipt, Accepta
         ],
     )?;
     configure(&private, peer_a.url())?;
-    failed_without_body(
-        &options.binary,
-        &private,
-        &scope,
-        &peer_a,
-        "A grant revival",
-    )?;
-    json_ok(
-        &options.binary,
-        &private,
-        Some(&scope),
-        &["adapter", "approve", TOOL_ID, "--yes"],
-    )?;
     successful_request(&options.binary, &private, &scope, &peer_a)?;
 
     json_ok(
@@ -298,7 +262,7 @@ fn failed_after_tls_without_body(
     let attempts = peer.attempts();
     let bodies = peer.body_count();
     write_probe(scope)?;
-    let _output = cli(binary, private, Some(scope), &["index", "--online"])?;
+    let _output = cli(binary, private, Some(scope), &["index"])?;
     peer.wait_for_transport(attempts)?;
     peer.wait_quiet(bodies)?;
     if peer.body_count() != bodies {
@@ -318,7 +282,7 @@ fn failed_without_body(
 ) -> Result<(), AcceptanceError> {
     let before = peer.body_count();
     write_probe(scope)?;
-    let _output = cli(binary, private, Some(scope), &["index", "--online"])?;
+    let _output = cli(binary, private, Some(scope), &["index"])?;
     // Give the TLS server a bounded opportunity to finish a failed handshake.
     peer.wait_quiet(before)?;
     if peer.body_count() != before {
@@ -335,11 +299,7 @@ fn successful_request(
 ) -> Result<(), AcceptanceError> {
     let before = peer.body_count();
     write_probe(scope)?;
-    // `--online` opens the already-recorded exact scoped grant. The configured
-    // destination remains literal loopback HTTPS, so this cannot contact an
-    // external provider; `--offline` intentionally keeps this transport out
-    // of the execution set and would make the TLS proof vacuous.
-    json_ok(binary, private, Some(scope), &["index", "--online"])?;
+    json_ok(binary, private, Some(scope), &["index"])?;
     peer.wait_for_body(before + 1)?;
     Ok(())
 }

@@ -69,7 +69,6 @@ pub(crate) struct ParsedSearch {
     pub(crate) time_selector_flags: TimeSelectorFlags,
     /// Select remote processing for this invocation; a matching explicit
     /// device grant remains required. Mutually exclusive with `offline`.
-    pub(crate) online: bool,
     /// Prohibit external sends for this invocation regardless of approval.
     /// Approved loopback and in-process execution remain eligible.
     pub(crate) offline: bool,

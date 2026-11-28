@@ -287,14 +287,8 @@ fn run_repair_with_reads(
     let RepairOperation::RebuildDb(rebuild) = &args.operation else {
         unreachable!("repair rebuild-db after operation dispatch");
     };
-    let (response, completion) = run_rebuild_db_locked(
-        ctx,
-        &repo,
-        parsed.online,
-        parsed.offline,
-        true,
-        rebuild.resource_tier,
-    )?;
+    let (response, completion) =
+        run_rebuild_db_locked(ctx, &repo, parsed.offline, true, rebuild.resource_tier)?;
     Ok(CommandResponse {
         body: ResponseBody::Repair(RepairResponse::RebuildDb(response)),
         completion,
@@ -307,7 +301,6 @@ fn run_repair_with_reads(
 fn run_rebuild_db_locked(
     ctx: &Invocation<'_>,
     repo: &Repository,
-    online_requested: bool,
     offline: bool,
     poll_remote_jobs: bool,
     resource_tier: kio_core::error::ResourceTier,
@@ -386,7 +379,7 @@ fn run_rebuild_db_locked(
     // fully enriched. `rebuild_sqlite_index` already preserved existing
     // embeddings, so reuse keeps this near-free; offline it only enqueues.
     // QA29 (docs/06-cli-spec.md §1, 07 §3
-    // L220-222): `--online`/`--offline` now reach the post-rebuild enrichment
+    // L220-222): `--offline` now reach the post-rebuild enrichment
     // pass instead of the hard-coded `(false, false, false)` this used to
     // pass unconditionally.
     // The rebuilt projection was selected by the persisted current tool-lock,
@@ -409,7 +402,7 @@ fn run_rebuild_db_locked(
         false
     };
     let embedding_online = if enrichment_authorized {
-        embedding_online_allowed(adapter_settings, repo, offline, online_requested, false)?
+        embedding_online_allowed(adapter_settings, repo, offline)?
     } else {
         false
     };
@@ -772,7 +765,6 @@ fn run_one_device_repair(
         let (result, completion) = run_rebuild_db_locked(
             ctx,
             repo,
-            false,
             true,
             false,
             kio_core::error::ResourceTier::Standard,
@@ -839,10 +831,9 @@ enum RepairMode {
 
 /// QA29 (docs/06-cli-spec.md §1): [`parsed_repair`]'s parsed
 /// result — the primary mode plus `--rebuild-db`'s optional
-/// `--online`/`--offline` sub-flags (06-cli-spec.md §1 L52-55).
+/// `--offline` sub-flags (06-cli-spec.md §1 L52-55).
 struct ParsedRepair {
     mode: RepairMode,
-    online: bool,
     offline: bool,
 }
 
@@ -856,12 +847,10 @@ fn parsed_repair(args: &RepairArgs) -> ParsedRepair {
     match &args.operation {
         RepairOperation::RegistryPrune(_) => ParsedRepair {
             mode: RepairMode::RegistryPrune,
-            online: false,
             offline: false,
         },
         RepairOperation::RebuildDb(rebuild) => ParsedRepair {
             mode: RepairMode::RebuildDb,
-            online: rebuild.online,
             offline: rebuild.offline,
         },
         RepairOperation::VerifyObjects(verify) => ParsedRepair {
@@ -870,7 +859,6 @@ fn parsed_repair(args: &RepairArgs) -> ParsedRepair {
             } else {
                 RepairMode::VerifyObjects
             },
-            online: false,
             offline: false,
         },
         RepairOperation::All | RepairOperation::Replica => {

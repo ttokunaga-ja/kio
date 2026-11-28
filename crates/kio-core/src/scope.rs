@@ -51,29 +51,15 @@ mod control;
 pub(crate) mod locks;
 mod managed_restore;
 
-mod approvals;
 mod config;
 mod history;
 mod logging;
 mod manifest;
+mod metadata;
 mod repository;
 use manifest::{Manifest, ManifestJsonReader};
 mod snapshot;
 mod working_tree;
-pub(crate) use approvals::validate_bound_store_lock_authority;
-pub use approvals::{
-    NETWORK_APPROVAL_EXECUTION_MODE, network_approval_active, network_approval_row_present,
-    network_approvals_initialized, publish_network_approval, read_network_approval_pending,
-    read_network_approvals, revoke_network_approval, write_network_approval_pending,
-};
-use approvals::{
-    network_approval_active_from_value, network_approval_pending_from_value,
-    network_approval_row_present_from_value, network_approvals_from_value,
-    network_approvals_initialized_from_value, publish_network_approval_in_directory,
-    read_bound_config_document, read_bound_scope_json_value, revoke_network_approval_in_directory,
-    validate_scope_config_document, validate_scope_json_value, validate_stable_store_gate,
-    validate_store_lock_authority, write_network_approval_pending_in_directory,
-};
 pub use logging::{
     DEFAULT_LOG_RETENTION_DAYS, append_error_log, append_event_log, append_jsonl_rotating,
     append_warn_log, read_adapter_lane, read_logs_retention_days,
@@ -81,12 +67,14 @@ pub use logging::{
 pub(crate) use logging::{append_jsonl_rotating_with_control, append_observation};
 #[cfg(test)]
 use logging::{prune_rotated_logs, redact_context, redact_message_paths, rotate_stale_log};
+pub(crate) use metadata::validate_bound_store_lock_authority;
+use metadata::{
+    read_bound_config_document, validate_scope_config_document, validate_scope_json_value,
+    validate_stable_store_gate, validate_store_lock_authority,
+};
 
 pub use locks::{LockSession, StoreLock};
-use locks::{
-    acquire_retained_lock_kind_with_control, acquire_retained_store_lock,
-    acquire_retained_store_lock_with_control,
-};
+use locks::{acquire_retained_lock_kind_with_control, acquire_retained_store_lock_with_control};
 pub(crate) use managed_restore::reject_pending_managed_restore;
 pub use managed_restore::{
     ManagedRestoreChange, ManagedRestoreOutcome, ManagedRestorePlan, ManagedRestoreRequest,
@@ -1973,42 +1961,6 @@ pub fn parse_utc_seconds(value: &str) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-// ===========================================================================
-// QA21/22/23/24/25/26/27 (docs/07-adapter-spec.md §3,
-// docs/10-operations.md §11.3): the adapter-level network opt-in gate's
-// persistent storage — `.kio/scope.json`'s `approvals[]` / `approval_pending` /
-// `approvals_initialized`. This is the sole persistent source of truth the
-// send gate reads (QA22 — device-global `consents.jsonl` is untouched by this
-// module and is no longer consulted for the send decision). Free functions
-// (not `Repository` methods) so a multi-scope caller (e.g. the query-embedding
-// consent OR-across-scopes check) can evaluate a scope it has not opened as a
-// full `Repository` for.
-// ===========================================================================
-
-/// QA25/26/27: the outcome of a `kio adapter revoke` scope.json mutation.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct NetworkRevokeOutcome {
-    /// `tool_id`s whose `approvals[]` row was flipped `status=revoked` by
-    /// this call (already-revoked rows are left alone and not repeated
-    /// here).
-    pub revoked_tool_ids: Vec<String>,
-    /// Whether a matching `approval_pending` was removed by this call.
-    pub pending_removed: bool,
-    /// Whether this call wrote the `approvals_initialized` marker (only
-    /// happens when it was previously absent AND this call actually
-    /// changed something — 07 §3: a no-op revoke never writes it).
-    pub marker_written: bool,
-}
-
-impl NetworkRevokeOutcome {
-    /// Whether this call changed anything at all — the idempotent
-    /// "no target" case (07 §3: "対象なし...は冪等成功") is `false`.
-    #[must_use]
-    pub fn changed(&self) -> bool {
-        !self.revoked_tool_ids.is_empty() || self.pending_removed
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(windows)]
@@ -2023,10 +1975,8 @@ mod tests {
         ArchiveLimits, PendingNormalizeRef, RELEASED_LOCK_PID, Repository, StoreLock,
         TREE_ENTRY_WARNING_THRESHOLD, append_jsonl_rotating, civil_from_days, format_unix_seconds,
         format_utc_seconds, open_scope_file_nofollow, parse_utc_seconds, prune_rotated_logs,
-        publish_network_approval, read_adapter_lane, read_logs_retention_days,
-        read_network_approval_pending, read_network_approvals, redact_context,
-        redact_message_paths, revoke_network_approval, rotate_stale_log,
-        write_network_approval_pending,
+        read_adapter_lane, read_logs_retention_days, redact_context, redact_message_paths,
+        rotate_stale_log,
     };
     use super::{enforce_config_semantics, enforce_scope_config_semantics};
     use crate::cas::canonical_json_bytes;
@@ -3002,92 +2952,6 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn read_network_approval_pending_returns_none_when_absent() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        assert_eq!(read_network_approval_pending(repo.kio_dir()).unwrap(), None);
-    }
-
-    #[test]
-    fn read_network_approval_pending_returns_the_stored_object_verbatim() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        let scope_id = repo.scope_identity().unwrap().scope_id;
-        let pending = json!({
-            "scope_id": scope_id,
-            "tool_id": "mistral_ocr_markdownize",
-            "execution_mode": "online_api",
-            "tool_profile_hash": format!("sha256:{}", "a".repeat(64)),
-            "approved_at": "2026-07-22T00:00:00Z",
-            "approval_method": "approve",
-        });
-        write_network_approval_pending(repo.kio_dir(), pending.clone()).unwrap();
-        assert_eq!(
-            read_network_approval_pending(repo.kio_dir()).unwrap(),
-            Some(pending)
-        );
-    }
-
-    #[test]
-    fn approval_publication_is_serialized_with_revoke_and_stale_pending_cannot_resurrect_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        let scope_id = repo.scope_identity().unwrap().scope_id;
-        let pending = json!({
-            "scope_id": scope_id,
-            "tool_id": "mistral_ocr_markdownize",
-            "execution_mode": "online_api",
-            "tool_profile_hash": format!("sha256:{}", "a".repeat(64)),
-            "approved_at": "2026-07-22T00:00:00Z",
-            "approval_method": "approve",
-        });
-        let row = json!({
-            "scope_id": scope_id,
-            "tool_id": "mistral_ocr_markdownize",
-            "execution_mode": "online_api",
-            "tool_profile_hash": format!("sha256:{}", "a".repeat(64)),
-            "approved_at": "2026-07-22T00:00:00Z",
-            "approval_method": "approve",
-            "status": "active",
-        });
-        write_network_approval_pending(repo.kio_dir(), pending.clone()).unwrap();
-
-        // The cross-thread call cannot enter revoke's read/modify/write
-        // region while this command owns the same retained store identity.
-        // This is a deterministic contention check, not a scheduling race.
-        let held = repo.lock_store_in_session(repo.lock_session()).unwrap();
-        let kio = repo.kio_dir().to_path_buf();
-        let blocked = std::thread::spawn(move || {
-            revoke_network_approval(
-                &kio,
-                Some("mistral_ocr_markdownize"),
-                "2026-07-23T00:00:00Z",
-            )
-        })
-        .join()
-        .unwrap()
-        .unwrap_err();
-        assert_eq!(blocked.error_code(), "KIO-E-STORE-LOCKED-001");
-        assert_eq!(
-            read_network_approval_pending(repo.kio_dir()).unwrap(),
-            Some(pending.clone())
-        );
-        drop(held);
-
-        let revoked = revoke_network_approval(
-            repo.kio_dir(),
-            Some("mistral_ocr_markdownize"),
-            "2026-07-23T00:00:00Z",
-        )
-        .unwrap();
-        assert!(revoked.pending_removed);
-        let error = publish_network_approval(repo.kio_dir(), row, Some(&pending)).unwrap_err();
-        assert_eq!(error.error_code(), "KIO-E-ADAPTER-APPROVAL-CONFLICT-001");
-        assert!(read_network_approvals(repo.kio_dir()).unwrap().is_empty());
-        assert_eq!(read_network_approval_pending(repo.kio_dir()).unwrap(), None);
-    }
-
-    #[test]
     fn scope_validation_rejects_missing_or_non_string_version_as_incompatible() {
         let dir = tempfile::tempdir().unwrap();
         let repo = Repository::init(dir.path()).unwrap();
@@ -3159,59 +3023,6 @@ mod tests {
         assert_eq!(repo.head_commit_hash().unwrap(), None);
         fs::write(repo.kio_dir().join("HEAD"), b"").unwrap();
         assert!(repo.head_commit_hash().is_err());
-    }
-
-    #[test]
-    fn approval_readers_reject_malformed_current_scope_shapes() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        let scope_path = repo.kio_dir().join("scope.json");
-        let scope_id = repo.scope_identity().unwrap().scope_id;
-        let row = |status: &str| {
-            json!({
-                "scope_id": scope_id,
-                "tool_id": "mistral_ocr_markdownize",
-                "execution_mode": "online_api",
-                "tool_profile_hash": format!("sha256:{}", "a".repeat(64)),
-                "approved_at": "2026-07-22T00:00:00Z",
-                "approval_method": "approve",
-                "status": status,
-            })
-        };
-
-        let cases = [
-            json!({ "approvals": [{
-                "scope_id": scope_id,
-                "tool_id": "mistral_ocr_markdownize",
-                "execution_mode": "online_api",
-                "tool_profile_hash": format!("sha256:{}", "a".repeat(64)),
-                "approved_at": "2026-07-22T00:00:00Z",
-                "approval_method": "approve"
-            }]}),
-            json!({ "approvals": [row("revoked")] }),
-            json!({ "approval_pending": {
-                "scope_id": scope_id,
-                "tool_id": "mistral_ocr_markdownize",
-                "execution_mode": "online_api",
-                "tool_profile_hash": format!("sha256:{}", "a".repeat(64))
-            }}),
-        ];
-
-        for patch in cases {
-            let mut scope: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(&scope_path).unwrap()).unwrap();
-            for (key, value) in patch.as_object().unwrap() {
-                scope[key] = value.clone();
-            }
-            fs::write(&scope_path, serde_json::to_vec_pretty(&scope).unwrap()).unwrap();
-            assert!(read_network_approvals(repo.kio_dir()).is_err());
-
-            let mut current: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(&scope_path).unwrap()).unwrap();
-            current.as_object_mut().unwrap().remove("approvals");
-            current.as_object_mut().unwrap().remove("approval_pending");
-            fs::write(&scope_path, serde_json::to_vec_pretty(&current).unwrap()).unwrap();
-        }
     }
 
     #[test]

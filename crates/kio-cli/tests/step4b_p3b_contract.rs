@@ -351,7 +351,7 @@ fn qb3b_fallback_reason_is_open_vocabulary_string() {
     fs::write(dir.path().join("doc.md"), "# document\n").unwrap();
     success(&dir, &["init"]);
     success(&dir, &["ledger", "init"]);
-    kio(&dir, &["adapter", "approve", "--all", "--yes"])
+    kio(&dir, &["adapter", "external-send", "on"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .assert()
         .success();

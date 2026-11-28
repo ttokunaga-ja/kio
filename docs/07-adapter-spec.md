@@ -100,50 +100,23 @@ malformed object stream、循環参照、不正 offset/length は `contract_viol
 
 # 3. ネットワーク送信原則と opt-in (正本)
 
-Kio core は、**明示オプトインなしにネットワーク越し API へファイル内容を送信してはならない**。
-本節を network opt-in の正本とし、[06-cli-spec.md §2](06-cli-spec.md) / [10-operations.md §1](10-operations.md) / [01-positioning.md §1.1](01-positioning.md)
-は本節を参照する。
+通常の外部送信は OS ユーザーごと・端末内に一つの状態で制御する。既定は OFF。
+`kio adapter external-send on` は、現行ポリシーを満たす登録済み・今後登録するすべての scope に対し、
+端末に設定された外部 Adapter の新規送信を許可する。`kio adapter external-send off` は新規送信を止める。
+送信済み Batch の照会・出力取得・精算・提供元の後始末は続ける。`--offline` はその実行の通信をすべて止める。
+ローカルの native / deterministic 実行は引き続き使える。watch は既定で通信しない。
 
-```text
-default: no network transmission (opt-in 未成立の scope からはオンライン送信しない)
-```
+状態は端末の owner-private なデータディレクトリに原子的に保存する。未知・破損した状態では送信を拒否する。
+新規送信は現在の状態を再検査し、dispatch が完了するまで状態の共有ロックを保持する。
+同時実行で OFF がロックを取れない場合はエラーを返す。OFF が成功した後の外部送信には再度 ON が必要となる。
+`kio adapter status` は現在値、設定済み Adapter、保留理由を読み取り専用で表示する。
 
-外部ネットワーク opt-in の単位・成立・寿命（loopback は §3.1）:
+scope の登録・実体・祖先ポリシー、ファイルの選択、端末設定による宛先・資格情報の解決、
+課金台帳による予約と上限を送信時に検証する。出力 profile は tool-lock の出所と検索のベクトル空間の分離に用いる。
 
-```text
-単位: 外部ネットワーク送信は scope と Adapter の完全な paired identity。
-  scope 側の active approval reference と device-private active grant の両方が、
-  scope/membership、tool_id、execution_mode、tool_profile_hash、destination、
-  credential binding、trust binding、operation に一致しなければならない。
-
-成立: `kio adapter approve <tool_id>` または `kio adapter approve --all` が、
-  確認後に paired record を publish する。config の `allow_network = true`、
-  scope reference、device record、または pending record の一つだけでは開かない。
-  `approval_pending` は resume に使う中断記録であり、自動 publish されない。
-
-寿命と revoke: identity が変われば grant は一致しない。`adapter revoke` は対象の
-  scope approval/pending と device grant を revoke し、`--all` は configured Adapter
-  全体を対象にする。送信済み bytes は取り消せない。online_api では
-  `allow_network = false` も閉鎖条件である。
-
-送信境界: admission と dispatch の双方で current paired identity を検査する。
-  active record の欠落、不一致、revocation、または必要な online_api policy の拒否は
-  fail closed である。`adapter status` は scope/device/pending と effective match を
-  read-only で表示する。詳細な CLI 構文は [06-cli-spec.md §1](06-cli-spec.md) に従う。
-```
-
-`--online` は temporary opt-in でも grant 作成手段でもない。`index --online` は、
-選択した configured Adapter 宛先の少なくとも一つに有効な承認があることを preflight で要求する。
-外部宛先は本節の current scope/device paired grant、loopback は §3.1 の device approval を使う。
-承認済み loopback だけの構成もこの preflight を満たすが、
-各 Adapter の dispatch と query embedding は、宛先に応じて本節／§3.1 の承認を要求する。`--online` は revoke、identity
-不一致、または policy 拒否を修復しない。
-
-`--offline` は当該 invocation の外部ネットワークを禁止する。provider の submit / poll、
-output download、upload cleanup、model download も外部宛先なら禁止する。
-§3.1 の承認済み loopback Adapter と native 実行は許可し、offline watch にも同じ規則を適用する。
-offline は承認を作成しない。index、batch resume/retry、reindex、repair rebuild-db、search と
-同等の送信経路すべてで admission / dispatch の双方に適用する。
+秘密候補は通常の ON で解放しない。`kio adapter secrets --send-secrets TOOL` で対象 scope 内から
+受信 Adapter を指定し、表示される scope・宛先を対話で確認する。確認は端末内に保存し、
+scope の登録実体・宛先・資格情報参照・HTTPS trust の一致を照合する。Tier A の既定除外は維持する。
 
 既定 local EG2 の準備は [10-operations.md §5.1](10-operations.md) に従う。
 FTS baseline はモデルや API key に依存しない。
@@ -155,40 +128,20 @@ loopback リテラルと 0 以外の明示ポートを要求する。host は `1
 名前解決結果による許可、userinfo、query、redirect、proxy を許可しない。パスは許可する。
 違反は `KIO-E-LOCAL-PEER-URL-001`。設定検証と dispatch 直前に同じ条件を検査する。
 
-loopback endpoint は端末で一度だけ明示承認する。device-private record は
-scheme / literal host / port / path の完全な destination、credential binding、HTTPS の
-trust generation/digest に結び付ける。scope/membership、tool/profile と operation を通常の
-送信承認キーに含めず、同じ端末の別 scope / profile / 用途で同一 endpoint を再確認しない。
-endpoint / credential / trust identity の変更・revoke 後は
-再承認が必要で、admission と dispatch 直前に現行 record を検査する。scope からの trust / grant
-import は認めない。承認・status は宛先、用途、送る内容の種類、端末内の対象 scope に適用される
-ことを表示する。HTTP peer は未認証であることを明示する。proxy / redirect 禁止と URL 完全一致を
-維持する。config の存在や auth 省略を承認にしない。
+loopback HTTP embedding は端末の外部送信状態にかかわらず利用できる。HTTP peer は未認証として表示する。
+HTTPS embedding と loopback OCR の新規送信は端末の ON を要する。すべての窓で `--offline` と秘密候補の制約を適用する。
 
-通常 loopback 承認は device-private な状態として保持する。未完了の承認を dispatch に使わず、
-`approve --resume <grant_id>` は一致する endpoint identity と元の確認内容だけを再開できる。
-中断後も確認されていない承認を active と推測せず、成功済み承認または未完了を一意に表示する。
-revoke 完了後は後続 admission / dispatch が拒否され、送信済み bytes は取り消せない。
-通常 index/watch は承認を補完しない。status は scope がなくても端末の承認・中断・失効を表示し、
-破損・不一致を active と推測しない。
-
-secret hold と必要な scope/device の secret-send paired grant は別に維持し、端末の通常送信承認で
-秘密を解放しない。HTTPS は device-local の登録済み managed CA snapshot だけを信頼し、
-送信前に証明書の有効性と名前を検証する。認証エラーは permanent、接続拒否は transport error とする。
-HTTP に CA を要求しない。CA の登録・回転・失効・status は scope に依存しない。登録は CA の
-device-private な snapshot を作成する。中断した登録の再開も同じ契約に従う。
-登録済み CA は明示的な rotation でだけ置き換えられ、その際に generation を進める。
-承認は active snapshot の実体と generation・digest に結び付く。選択された HTTPS 送信は trust-store lock の下で
-active な CA の実体を固定・検証し、dispatch までその lock を保持する。この区間で rotation・revoke は完了できない。
-回転・失効の後に古い承認で送信できず、登録済み CA を失効するとその状態は再起動後も
-保持される。managed snapshot は [Kio 作成物の保護](10-operations.md#43-kio-created-object-boundary)
-に従い、承認情報に CA の元パスや証明書本文を保存しない。`ca_pem_path` による直接指定は拒否する。
+HTTPS は device-local の登録済み managed CA snapshot だけを信頼し、証明書の有効性と名前を検証する。
+CA の登録・回転・失効・status は scope に依存しない。明示的な rotation は generation を進める。
+選択された HTTPS 送信は trust-store lock の下で active な CA を固定・検証し、通信中はその lock を保持する。
+失効後は再登録まで HTTPS を利用できない。managed snapshot は [Kio 作成物の保護](10-operations.md#43-kio-created-object-boundary)
+に従い、元パスや証明書本文は送信状態や秘密送信確認に保存しない。`ca_pem_path` の直接指定は拒否する。
 
 ローカル窓の接続先は device の tools 設定に置き、`cmd` / `args` は受理しない。
 Markdownize OCR は `POST {url}/layout-parsing` を使う。Markdownize role の設定が拒否された場合は
 診断に理由を表示し、明示的なローカル OCR の照合でも理由を引き継ぐ。現在のローカル実装は
 PaddleOCR-VL の計測済み weights digest を profile に pin する。Embedding の wire は §5.3 に従う。
-EG2 はローカル窓ではなく native 実行であり、この HTTP/CA/送信 grant の対象外である。
+EG2 はローカル窓ではなく native 実行であり、この HTTP/CA/送信状態の対象外である。
 
 ---
 
@@ -704,12 +657,7 @@ template を使わないサーバーでは空の template の SHA-256 を記録�
 リクエストの `dimensions` は 768 とする。利用するモデルが先頭次元の切り詰めをサポートする場合に
 のみ `truncate_dimensions = true` を設定できる。この設定も profile に固定する。余剰次元は
 この設定時だけ切り詰めて L2 正規化する。寸法不足と、設定なしでの超過は契約違反として拒否する。
-`kio adapter approve local_embedding --preview` で送信内容を確認し、
-`kio adapter approve local_embedding --yes` で宛先を承認する。
-応答の `data` は 1 要素で、入力に対応する整数の `index: 0` を要求する。
-HTTP 4xx の要求拒否は `invalid_input` とする。408 と 429 には通信障害と rate limit の再試行規則を適用する。
-窓は同じ Task・無料 local execution state・member 受入・回復契約を使う。Kio は endpoint server を起動・管理しない。
-HTTP/HTTPS の送信境界は §3.1 に従い、別の実行 pipeline や管理 server 選択肢は設けない。
+HTTP と HTTPS の送信条件は §3.1 に従う。
 
 ## 5.4 Rerank (optional)
 
@@ -755,7 +703,7 @@ provider_scope_id()            下記の versioned credential-bound recovery sco
   optional workspace・project qualifier（有無を区別）/ exact credential bytes を length-framed で結合する。
   client 構築時に private source の検証後、credential / origin / qualifier を一度だけ capture し、
   upload / create / poll / fetch / delete の全呼出で同じ値を使う。環境変数名や表示名の一致だけでは同一 scope としない。
-  HMAC は central ledger の回復照合専用であり、`.kio`、tool profile、send grant、通常 JSON / Debug 出力には含めない。
+  HMAC は central ledger の回復照合専用であり、`.kio`、tool profile、通常 JSON / Debug 出力には含めない。
 
 **Batch プロバイダ採用条件** (満たさない provider は sync 呼出のみで採用するか、採用しない。**例外 = 条件 7 は sync fallback の免除対象外**: sync 呼出も provider request id を同じ記帳キー (`batch_job_id` 列) と cost_ledger 恒久突合に使うため ([04-pipeline.md §5.4](04-pipeline.md))、条件 7 を満たさない provider は sync でも採用しない):
 
@@ -841,7 +789,6 @@ OCR 処理結果と `tool_profile_hash` の `model_version_pin` には要求 pin
 
 ```toml
 [adapter.policy]
-allow_network = false
 allowed_scope = "."
 max_input_bytes = 104857600        # 100 MiB (= 100 * 1024 * 1024)
 timeout_seconds = 300
@@ -868,7 +815,7 @@ Markdownize / Embedding runtime は同梱 target だけを実行し、任意コ�
 task_id, adapter_id, tool_profile_hash, execution_mode, scope_id
 input_raw_hash, output_hash
 status, error_code, error_category, retry_after_ms
-network_consent (宛先に応じた current grant identity — HTTP dispatch を伴った実行のみ)
+network_consent (端末の現行送信状態と宛先の検査 — HTTP dispatch を伴った実行のみ)
 started_at, finished_at
 adapter_kind, input_hash, intent_token, submission_seq
 usage_validation (missing | invalid), billing_source (estimated)
@@ -884,7 +831,7 @@ usage_validation (missing | invalid), billing_source (estimated)
                               行数が一致しないのは二重課金防止のための意図的挙動)
 ```
 
-`adapter_id` は tools.toml の `tool_id` と同一値である (別 namespace を作らない — scope approval reference と device grant (§3) の照合キーと一致し、実行 Adapter を paired authority へ一意に対応付ける)。
+`adapter_id` は tools.toml の `tool_id` と同一値である (別 namespace を作らない)。
 
 残してはならないもの:
 

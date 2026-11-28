@@ -285,57 +285,6 @@ fn move_away_and_back_advances_the_registration_generation_each_time() {
 }
 
 #[test]
-fn move_registration_revokes_existing_mock_embedding_grants_and_never_reactivates_them() {
-    let f = Fixture::new();
-    let original = f.root_parent.join("granted");
-    fs::create_dir(&original).unwrap();
-    fs::write(original.join("note.md"), b"grant fixture").unwrap();
-    f.json(&original, &["init"]);
-    f.json(
-        &original,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
-    let status = f.json(&original, &["adapter", "status", "gemini_embedding_2"]);
-    let ids = status["grants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|g| g["state"] == "active")
-        .map(|g| g["grant_id"].as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    assert!(
-        !ids.is_empty(),
-        "mock approval must create active grants: {status}"
-    );
-    let away = f.root_parent.join("granted-away");
-    fs::rename(&original, &away).unwrap();
-    f.json(&away, &["root", "register", "--yes"]);
-    let moved_status = f.json(&away, &["adapter", "status", "gemini_embedding_2"]);
-    for id in &ids {
-        assert!(
-            moved_status["grants"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|grant| grant["grant_id"] == *id && grant["state"] == "revoked")
-        );
-    }
-    fs::rename(&away, &original).unwrap();
-    f.json(&original, &["root", "register", "--yes"]);
-    let after = f.json(&original, &["adapter", "status", "gemini_embedding_2"]);
-    for id in ids {
-        assert!(
-            after["grants"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|g| g["grant_id"] == id && g["state"] == "revoked"),
-            "grant {id} reactivated or disappeared: {after}"
-        );
-    }
-}
-
-#[test]
 fn copied_enrolled_child_is_refused_even_when_only_its_root_is_in_the_device_registry() {
     let f = Fixture::new();
     let parent = f.root_parent.join("parent-copy-guard");
@@ -403,7 +352,7 @@ fn imported_moved_subtree_preview_is_readonly_on_an_empty_second_device() {
     assert!(
         !destination_device
             .device
-            .join("data/kio/grants/grants.json")
+            .join("data/kio/external-send")
             .exists()
     );
     let before = byte_fingerprint(&imported);
@@ -419,7 +368,7 @@ fn imported_moved_subtree_preview_is_readonly_on_an_empty_second_device() {
     assert!(
         !destination_device
             .device
-            .join("data/kio/grants/grants.json")
+            .join("data/kio/external-send")
             .exists()
     );
     assert!(!destination_device.device.join("data/kio").exists());

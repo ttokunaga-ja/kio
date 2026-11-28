@@ -16,7 +16,7 @@ fn run_image_known_publication_cut(fault: bool) {
     let fixture = original_online_png_fixture();
     let dir = &fixture.dir;
     write_scope_config(dir, "[embedding]\nexternal_send = \"text_only\"\n");
-    json_success_embed(dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(dir, "mock", &["index", "--realtime"]);
     let preflight = json_success_embed(dir, "mock", &["status"]);
     let text = tasks_of_type(&preflight, "embedding")
         .into_iter()
@@ -54,7 +54,7 @@ fn run_image_known_publication_cut(fault: bool) {
         "attribution_path":attribution, "state_sequence":["BATCH_STATE_PENDING"]
     })
     .to_string();
-    kio(dir, &["index", "--online"])
+    kio(dir, &["index"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_TEST_GEMINI_BATCH", &pending)
         .arg("--json")

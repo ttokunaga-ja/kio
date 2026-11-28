@@ -676,6 +676,7 @@ pub(crate) fn submit_embedding_batch_jobs(
                 .any(|chunk| chunk.requires_secret_approval),
         )?;
         let binding = batch_job_binding(&key, profile, job_groups)?;
+        let _dispatch = crate::external_send::dispatch_lease(repo.control())?;
         let reservation = reserve_embedding_job(
             ledger,
             &EmbeddingReserveRequest {
@@ -1414,6 +1415,7 @@ pub(crate) fn submit_image_embedding_job(
             target: plan.target.clone(),
         }],
     };
+    let _dispatch = crate::external_send::dispatch_lease(repo.control())?;
     let job = match reserve_embedding_job(
         ledger,
         &EmbeddingReserveRequest {

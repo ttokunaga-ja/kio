@@ -131,7 +131,6 @@ fn root_applied_projection_preserves_generation_counts_and_distinct_shape() {
             "registration_generation": registration_generation,
             "scopes_registered": scopes_registered,
             "child_memberships_retired": child_memberships_retired,
-            "grants_revoked": true,
         });
         assert_projection(
             RootRegisterAppliedResponse {
@@ -142,7 +141,6 @@ fn root_applied_projection_preserves_generation_counts_and_distinct_shape() {
                 registration_generation,
                 scopes_registered,
                 child_memberships_retired,
-                grants_revoked: true,
             },
             legacy,
         );

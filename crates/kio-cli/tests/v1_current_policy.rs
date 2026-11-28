@@ -147,9 +147,9 @@ impl Fixture {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
-    fn approve_online_at(&self, cwd: &Path, tool: &str) {
+    fn approve_online_at(&self, cwd: &Path, _tool: &str) {
         let output = self
-            .command(cwd, &["adapter", "approve", tool, "--yes"])
+            .command(cwd, &["adapter", "external-send", "on"])
             .output()
             .unwrap();
         assert!(
@@ -414,7 +414,7 @@ fn root_confirmation_does_not_grant_external_sends_to_children() {
     .to_string();
     let before = fixture.ledger_counts();
     let output = fixture
-        .command(&fixture.root, &["index", "--online", "--batch"])
+        .command(&fixture.root, &["index", "--batch"])
         .env("KIO_TEST_GEMINI_BATCH", script)
         .output()
         .unwrap();
@@ -474,7 +474,7 @@ fn offline_index_does_not_poll_existing_embedding_jobs() {
     })
     .to_string();
     let submit = fixture
-        .command(&fixture.child, &["index", "--online", "--batch"])
+        .command(&fixture.child, &["index", "--batch"])
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .output()
         .unwrap();
@@ -506,7 +506,7 @@ fn offline_index_does_not_poll_existing_embedding_jobs() {
     );
     assert_eq!(fixture.ledger_counts(), ledger_before);
     let online = fixture
-        .command(&fixture.child, &["index", "--online", "--batch"])
+        .command(&fixture.child, &["index", "--batch"])
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .output()
         .unwrap();
@@ -539,10 +539,7 @@ fn historical_batch_embedding_requires_current_ancestor_policy() {
         }
         let before = fixture.ledger_counts();
         let output = fixture
-            .command(
-                &fixture.child,
-                &["reindex", "--at", &head, "--online", "--batch"],
-            )
+            .command(&fixture.child, &["reindex", "--at", &head, "--batch"])
             .env("KIO_TEST_GEMINI_BATCH", script)
             .output()
             .unwrap();
@@ -651,7 +648,7 @@ fn policy_change_at_final_query_admission_sends_nothing_and_reserves_nothing() {
     let fixture = Fixture::new();
     fixture.approve_online_at(&fixture.child, "gemini_embedding_2");
     fixture
-        .command(&fixture.child, &["index", "--online", "--realtime"])
+        .command(&fixture.child, &["index", "--realtime"])
         .output()
         .map(|output| {
             assert!(

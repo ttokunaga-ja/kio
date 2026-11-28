@@ -215,7 +215,6 @@
         "policy": {
           "type": "object",
           "properties": {
-            "allow_network": { "type": "boolean" },
             "allowed_scope": { "type": "string" },
             "max_input_bytes": { "type": "integer", "minimum": 1 },
             "timeout_seconds": { "type": "integer", "minimum": 1 },

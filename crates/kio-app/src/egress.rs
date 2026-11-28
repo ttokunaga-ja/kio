@@ -1,11 +1,10 @@
-use crate::approvals;
 use crate::commands::IndexArgs;
 use crate::embedding::admission::declared_embedding_profile;
 use crate::embedding::admission::embedding_execution;
 use crate::embedding::admission::embedding_is_deterministic;
 use crate::embedding::admission::embedding_tool_lock_entry;
 use crate::embedding::admission::embedding_transport_allowed;
-use crate::grants;
+use crate::external_send;
 use crate::index::pipeline::active_markdown_adapter;
 use crate::index::pipeline::offline_output_ref;
 use crate::index::pipeline::online_markdownize_profile_for;
@@ -59,7 +58,7 @@ pub(crate) fn persistent_network_allowed(
     persistent_network_allowed_for(
         adapter_settings,
         repo,
-        approvals::AdapterRole::Markdown,
+        external_send::AdapterRole::Markdown,
         &profile.adapter_id,
         &profile.tool_profile_hash,
     )
@@ -68,18 +67,11 @@ pub(crate) fn persistent_network_allowed(
 pub(crate) fn persistent_network_allowed_for(
     adapter_settings: &Arc<AdapterRuntimeSettings>,
     repo: &Repository,
-    role: approvals::AdapterRole,
+    role: external_send::AdapterRole,
     tool_id: &str,
     profile: &str,
 ) -> Result<bool> {
-    approvals::allowed(
-        adapter_settings,
-        repo,
-        role,
-        tool_id,
-        profile,
-        grants::GrantOperation::Network,
-    )
+    external_send::allowed(adapter_settings, repo, role, tool_id, profile)
 }
 
 pub(crate) fn local_markdownize_transport_allowed(
@@ -97,7 +89,7 @@ pub(crate) fn local_markdownize_transport_allowed(
     if !persistent_network_allowed_for(
         adapter_settings,
         repo,
-        approvals::AdapterRole::Markdown,
+        external_send::AdapterRole::Markdown,
         &profile.adapter_id,
         &profile.tool_profile_hash,
     )? {
@@ -107,7 +99,7 @@ pub(crate) fn local_markdownize_transport_allowed(
         || secrets_send_approved(
             adapter_settings,
             repo,
-            approvals::AdapterRole::Markdown,
+            external_send::AdapterRole::Markdown,
             &profile.adapter_id,
             &profile.tool_profile_hash,
         ))
@@ -134,21 +126,21 @@ pub(crate) fn admit_embedding_transport(
     if !persistent_network_allowed_for(
         adapter_settings,
         repo,
-        approvals::AdapterRole::Embedding,
+        external_send::AdapterRole::Embedding,
         &profile.tool_id,
         &profile.profile_hash,
     )? {
         return Err(KioError::new(
-            "KIO-E-ADAPTER-APPROVAL-REQUIRED-001",
-            "embedding network approval is no longer current",
+            "KIO-E-EXTERNAL-SEND-HELD-001",
+            "embedding external send is held",
             json!({}),
             ExitCode::AuthError,
         ));
     }
     if needs_secret && !embedding_secrets_allowed(adapter_settings, repo, profile)? {
         return Err(KioError::new(
-            "KIO-E-ADAPTER-APPROVAL-REQUIRED-001",
-            "embedding secret-send approval is no longer current",
+            "KIO-E-EXTERNAL-SEND-HELD-001",
+            "embedding secret-send confirmation is required",
             json!({}),
             ExitCode::AuthError,
         ));
@@ -161,18 +153,17 @@ pub(crate) fn embedding_secrets_allowed(
     repo: &Repository,
     profile: &DeclaredEmbeddingProfile,
 ) -> Result<bool> {
-    approvals::allowed(
+    external_send::secrets_allowed(
         adapter_settings,
         repo,
-        approvals::AdapterRole::Embedding,
+        external_send::AdapterRole::Embedding,
         &profile.tool_id,
         &profile.profile_hash,
-        grants::GrantOperation::SendSecrets,
     )
 }
 
 /// Query text is supplied by this invocation. One currently authorized eligible
-/// scope may admit its single embedding request; --online does not create a grant.
+/// scope may admit its single embedding request under the current device state.
 pub(crate) fn embedding_opt_in_for_scopes<'a>(
     adapter_settings: &Arc<AdapterRuntimeSettings>,
     repositories: impl IntoIterator<Item = &'a Repository>,
@@ -194,7 +185,7 @@ pub(crate) fn embedding_opt_in_for_scopes<'a>(
         if persistent_network_allowed_for(
             adapter_settings,
             repo,
-            approvals::AdapterRole::Embedding,
+            external_send::AdapterRole::Embedding,
             tool_id,
             tool_profile_hash,
         )? {
@@ -208,8 +199,6 @@ pub(crate) fn embedding_online_allowed(
     adapter_settings: &Arc<AdapterRuntimeSettings>,
     repo: &Repository,
     offline: bool,
-    _online: bool,
-    _online_confirmed: bool,
 ) -> Result<bool> {
     let Some(execution) = embedding_execution(adapter_settings, repo.control()) else {
         return Ok(false);
@@ -224,16 +213,13 @@ pub(crate) fn embedding_online_allowed(
     persistent_network_allowed_for(
         adapter_settings,
         repo,
-        approvals::AdapterRole::Embedding,
+        external_send::AdapterRole::Embedding,
         &profile.tool_id,
         &profile.profile_hash,
     )
 }
 
-/// QA21/23: `active_embedding_adapter_id()` plus the adapter's CURRENT
-/// `tool_profile_hash` (needed for the `approvals[]` profile match). `None`
-/// when no embedding execution is active, mirroring
-/// `active_embedding_adapter_id`.
+/// Identity of the currently selected embedding vector space.
 pub(crate) fn active_embedding_adapter_identity(
     adapter_settings: &Arc<AdapterRuntimeSettings>,
     control: &ControlHandle,
@@ -326,11 +312,7 @@ pub(crate) fn network_allowed(
     repo: &Repository,
     args: &IndexArgs,
 ) -> Result<bool> {
-    // Offline denies external OCR, while a selected local peer still needs
-    // its current exact endpoint approval and dispatch-time validation.
-    if args.offline
-        && active_local_ocr_execution_with_control(adapter_settings, repo.control()).is_none()
-    {
+    if args.offline {
         return Ok(false);
     }
     persistent_network_allowed(adapter_settings, repo)
@@ -340,11 +322,11 @@ pub(crate) fn network_allowed(
 pub(crate) fn secrets_send_approved(
     adapter_settings: &Arc<AdapterRuntimeSettings>,
     repo: &Repository,
-    role: approvals::AdapterRole,
+    role: external_send::AdapterRole,
     tool_id: &str,
     profile: &str,
 ) -> bool {
-    approvals::secrets_allowed(adapter_settings, repo, role, tool_id, profile).unwrap_or(false)
+    external_send::secrets_allowed(adapter_settings, repo, role, tool_id, profile).unwrap_or(false)
 }
 
 pub(crate) fn active_markdownize_profile_for(
@@ -473,7 +455,7 @@ pub(crate) fn record_quarantine_candidates(
                 secrets_send_approved(
                     adapter_settings,
                     repo,
-                    approvals::AdapterRole::Markdown,
+                    external_send::AdapterRole::Markdown,
                     &profile.adapter_id,
                     &profile.tool_profile_hash,
                 )
@@ -588,16 +570,7 @@ pub(crate) fn write_approval_record(
     preview: &ScanPreview,
     approval_method: &str,
 ) -> Result<()> {
-    // QA5 (docs/10-operations.md §1): the one-time
-    // scope-level scan approval, distinct from the adapter-level opt-in rows
-    // below (`approvals.jsonl`/`consents.jsonl`) — `record_scan_approval` is
-    // idempotent, so calling it again on a later `index --approve` with no
-    // NEW adapter to opt in (the `pending.is_empty()` early return below) is
-    // harmless. QA19 (docs/10-operations.md §1): cost
-    // estimates come from `preview.estimated_cost` (`kio-pipeline`'s
-    // `build_scan_preview`, now wired to `tools.toml`'s declared `[pricing]`)
-    // — `0.0` only when no `pricing` is declared for that role, an honest
-    // "unknown" rather than a fabricated figure.
+    // Local scan confirmation is independent of the device send state.
     let (estimated_markdownize_usd, estimated_embedding_usd) = preview
         .estimated_cost
         .as_ref()

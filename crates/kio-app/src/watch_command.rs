@@ -276,7 +276,6 @@ impl Reconcile for LocalReconciler {
                     max_total_bytes: None,
                     preview: false,
                     yes: false,
-                    online: false,
                     offline: true,
                     realtime: false,
                     batch: false,

@@ -8,7 +8,7 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -22,7 +22,6 @@ const GENERIC_TOOL: &str = "local_embedding";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const SECRET_A: &str = "C_TEST_PRIVATE_SECRET_SCOPE_A_9271";
 const SECRET_B: &str = "C_TEST_PRIVATE_SECRET_SCOPE_B_5824";
-const WATCH_TEXT: &str = "C_TEST_WATCH_LOCAL_HTTP_7163";
 
 #[derive(Clone)]
 enum Reply {
@@ -359,36 +358,8 @@ fn assert_chunk_vectors(root: &Path) {
 
 // Child::drop does not terminate a still-running process. Keep the watch
 // subprocess owned by the fixture so an assertion failure cannot orphan it.
-struct WatchGuard(Option<Child>);
-impl WatchGuard {
-    fn new(child: Child) -> Self {
-        Self(Some(child))
-    }
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        let status = self
-            .0
-            .as_mut()
-            .expect("watch child still owned")
-            .try_wait()?;
-        if status.is_some() {
-            self.0.take();
-        }
-        Ok(status)
-    }
-}
-impl Drop for WatchGuard {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            if child.try_wait().ok().flatten().is_none() {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
-        }
-    }
-}
-
 #[test]
-fn http_device_approval_spans_private_scopes_offline_but_not_secret_consent() {
+fn loopback_http_uses_no_external_send_permission_but_honors_offline_and_secret_holds() {
     let temp = support::canonical_tempdir();
     let device = Device::new(&temp);
     let peer = Peer::start(Reply::Embedding);
@@ -400,46 +371,17 @@ fn http_device_approval_spans_private_scopes_offline_but_not_secret_consent() {
     device.success(&b, &["init"]);
     device.embedding_url(&peer.url());
 
-    let preview = device.success(&a, &["adapter", "approve", GENERIC_TOOL, "--preview"]);
-    let disclosure = preview.to_string().to_ascii_lowercase();
-    assert!(
-        disclosure.contains(&peer.url()),
-        "preview must name exact destination: {preview}"
-    );
-    assert!(
-        disclosure.contains("unauthenticated"),
-        "HTTP must be disclosed as unauthenticated: {preview}"
-    );
-    assert_eq!(
-        preview["device_endpoints"][0]["peer_authenticated"], false,
-        "HTTP approval preview requires the documented machine boolean"
-    );
-    device.success(&a, &["adapter", "approve", GENERIC_TOOL, "--yes"]);
-    assert!(!device.tools.join("local-peer-ca.pem").exists());
-    assert!(!device.tools.join("ca.pem").exists());
-
-    // Approval binds the complete configured destination. A path change
-    // invalidates that approval before a request reaches the same loopback host.
-    device.embedding_url(&format!("{}/changed", peer.url()));
-    // Ordinary offline index can retain unapproved enrichment as pending;
-    // destination drift must prevent the send and vector publication.
     device.success(&a, &["index", "--offline"]);
+    assert!(peer.requests().is_empty());
+    assert_eq!(chunk_vector_count(&a), 0);
     assert_eq!(
-        chunk_vector_count(&a),
-        0,
-        "changed endpoint path must not publish embeddings without fresh approval"
+        device.success(&a, &["adapter", "status"])["external_send"],
+        "off"
     );
-    assert!(
-        peer.requests().is_empty(),
-        "stale destination approval must fail before dispatch"
-    );
-    device.embedding_url(&peer.url());
 
-    // One endpoint approval on A must also admit independent scope B.
-    // Both invocations are explicitly offline; no external provider is configured or inherited.
-    device.success(&a, &["index", "--offline"]);
+    device.success(&a, &["index"]);
     assert_chunk_vectors(&a);
-    device.success(&b, &["index", "--offline"]);
+    device.success(&b, &["index"]);
     assert_chunk_vectors(&b);
     peer.wait_for(|rows| {
         rows.iter()
@@ -457,115 +399,16 @@ fn http_device_approval_spans_private_scopes_offline_but_not_secret_consent() {
     assert_secret_held(&device, &a);
     assert_secret_held(&device, &b);
 
-    // Query embedding uses the same selected endpoint approval under offline.
+    // Query embedding uses the same approval-free loopback transport.
     // Require both the resolved vector mode and the query at the actual peer;
     // a silent text fallback cannot satisfy this assertion.
     const QUERY: &str = "C_TEST_OFFLINE_LOOPBACK_QUERY_8302";
-    let search = device.success(&b, &["search", QUERY, "--mode", "vector", "--offline"]);
+    let search = device.success(&b, &["search", QUERY, "--mode", "vector"]);
     assert_eq!(search["resolved_mode"], "vector", "{search}");
     peer.wait_for(|rows| {
         rows.iter()
             .any(|r| String::from_utf8_lossy(&r.body).contains(QUERY))
     });
-
-    // Endpoint approval alone does not authorize either secret. A separate
-    // explicit send-secrets choice releases A only; B remains held.
-    device.success(
-        &a,
-        &[
-            "adapter",
-            "approve",
-            GENERIC_TOOL,
-            "--yes",
-            "--send-secrets",
-        ],
-    );
-    device.success(&a, &["index", "--offline"]);
-    peer.wait_for(|rows| {
-        rows.iter()
-            .any(|r| String::from_utf8_lossy(&r.body).contains(SECRET_A))
-    });
-    assert_secret_held(&device, &b);
-    device.success(&b, &["index", "--offline"]);
-    assert!(
-        !peer
-            .requests()
-            .iter()
-            .any(|r| String::from_utf8_lossy(&r.body).contains(SECRET_B))
-    );
-
-    // Bounded watch fixture/CLI already exists in v1_watch: watch run with a
-    // 1-second reconciliation interval, status polling, then watch stop (25s).
-    // The root is initialized and only loopback is configured/approved.
-    let grants_path = device.data.join("kio/grants/grants.json");
-    let grants_before = fs::read(&grants_path).unwrap();
-    let vectors_before_watch = chunk_vector_count(&b);
-    let mut watcher = WatchGuard::new(
-        device
-            .command(&b, &["watch", "run", "--reconcile-interval-seconds", "1"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    thread::sleep(Duration::from_millis(500));
-    assert!(
-        watcher.try_wait().unwrap().is_none(),
-        "watch failed startup"
-    );
-    let deadline = Instant::now() + Duration::from_secs(25);
-    loop {
-        let status = device.success(&b, &["watch", "status"]);
-        if status["last_observation"]["last_success_ms"].is_number() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "watch startup did not publish observation"
-        );
-        thread::sleep(Duration::from_millis(100));
-    }
-    fs::write(
-        b.join("watch-note.md"),
-        format!("# Watch\n\n{WATCH_TEXT}\n"),
-    )
-    .unwrap();
-    peer.wait_for(|rows| {
-        rows.iter()
-            .any(|r| String::from_utf8_lossy(&r.body).contains(WATCH_TEXT))
-    });
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while chunk_vector_count(&b) <= vectors_before_watch {
-        assert!(
-            Instant::now() < deadline,
-            "watch request did not publish a local chunk vector"
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(
-        device.success(&b, &["watch", "stop"])["status"],
-        "stop_requested"
-    );
-    let deadline = Instant::now() + Duration::from_secs(25);
-    loop {
-        if let Some(status) = watcher.try_wait().unwrap() {
-            assert!(status.success(), "watch exited {status}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "watch stop timed out");
-        thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(
-        fs::read(grants_path).unwrap(),
-        grants_before,
-        "watch must not create or renew endpoint approval"
-    );
-    assert!(
-        !peer
-            .requests()
-            .iter()
-            .any(|r| String::from_utf8_lossy(&r.body).contains(SECRET_B))
-    );
 }
 
 #[test]
@@ -612,11 +455,8 @@ fn offline_blocks_external_embedding_dispatch_and_online_mock_is_positive_contro
     // Prove that the same mock route is viable when externally approved and
     // explicitly online; this rules out an unavailable fixture masquerading
     // as correct offline suppression.
-    device.success(
-        &root,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
-    let mut online = device.command(&root, &["index", "--online", "--realtime"]);
+    device.success(&root, &["adapter", "external-send", "on"]);
+    let mut online = device.command(&root, &["index", "--realtime"]);
     online.env("KIO_TEST_GEMINI_EMBED", "mock");
     let output = online.output().unwrap();
     assert!(
@@ -639,8 +479,8 @@ fn http_transport_keeps_no_proxy_no_redirect_and_literal_loopback_guards() {
     device.success(&root, &["init"]);
 
     device.embedding_url(&origin.url());
-    device.success(&root, &["adapter", "approve", GENERIC_TOOL, "--yes"]);
-    let mut cmd = device.command(&root, &["index", "--offline"]);
+    device.success(&root, &["adapter", "external-send", "on"]);
+    let mut cmd = device.command(&root, &["index"]);
     cmd.env("HTTP_PROXY", proxy.url())
         .env("http_proxy", proxy.url())
         .env("NO_PROXY", "")
@@ -661,8 +501,8 @@ fn http_transport_keeps_no_proxy_no_redirect_and_literal_loopback_guards() {
     device.embedding_url(&redirect.url());
     // New input forces execution under the changed destination profile.
     fs::write(root.join("redirect-note.md"), "redirect guard input\n").unwrap();
-    device.success(&root, &["adapter", "approve", GENERIC_TOOL, "--yes"]);
-    let _ = device.output(&root, &["index", "--offline"]);
+    device.success(&root, &["adapter", "external-send", "on"]);
+    let _ = device.output(&root, &["index"]);
     redirect.wait_for(|rows| !rows.is_empty());
     assert!(
         redirect_target.requests().is_empty(),
@@ -670,8 +510,7 @@ fn http_transport_keeps_no_proxy_no_redirect_and_literal_loopback_guards() {
     );
 
     device.embedding_url("http://192.0.2.1:9");
-    let rejected = device.output(&root, &["adapter", "approve", GENERIC_TOOL, "--preview"]);
-    assert_eq!(rejected.status.code(), Some(2));
+    let rejected = device.output(&root, &["adapter", "status"]);
     let diagnostic = format!(
         "{}{}",
         String::from_utf8_lossy(&rejected.stdout),
@@ -687,42 +526,21 @@ fn http_transport_keeps_no_proxy_no_redirect_and_literal_loopback_guards() {
 }
 
 #[test]
-fn configured_unapproved_http_peer_status_is_unauthenticated_without_scope() {
+fn configured_http_peer_status_is_unauthenticated_without_scope() {
     let temp = support::canonical_tempdir();
     let device = Device::new(&temp);
-    let peer = Peer::start(Reply::Embedding);
-    device.embedding_url(&peer.url().replacen("http://", "HTTP://", 1));
-    let grants = device.data.join("kio/grants");
-    assert!(!grants.exists());
-    let status = device.success(&device.home, &["adapter", "status", GENERIC_TOOL]);
-    assert!(
-        status["scope_id"].is_null(),
-        "device status must work outside a scope: {status}"
-    );
-    assert_eq!(
-        status["device_endpoints"][0]["binding"]["destination"],
-        peer.url()
-    );
-    assert_eq!(
-        status["device_endpoints"][0]["peer_authenticated"], false,
-        "valid configured HTTP endpoint must disclose its machine authentication state before approval: {status}"
-    );
-    assert!(
-        status["grants"].as_array().unwrap().is_empty(),
-        "status must not infer approval"
-    );
-    assert!(
-        !grants.exists(),
-        "read-only status must not create approval state"
-    );
-    assert!(
-        peer.requests().is_empty(),
-        "status must not contact the HTTP endpoint"
-    );
+    device.embedding_url("HTTP://127.0.0.1:8080");
+    let state = device.data.join("kio/external-send");
+    let status = device.success(&device.home, &["adapter", "status"]);
+    assert_eq!(status["external_send"], "off");
+    assert_eq!(status["adapters"][0]["tool_id"], GENERIC_TOOL);
+    assert_eq!(status["adapters"][0]["peer_authenticated"], false);
+    assert!(status["adapters"][0]["hold_reason"].is_null(), "{status}");
+    assert!(!state.exists());
 }
 
 #[test]
-fn generic_local_embedding_cli_skips_input_images_and_discloses_wire_changes() {
+fn generic_local_embedding_cli_skips_input_images() {
     let temp = support::canonical_tempdir();
     let device = Device::new(&temp);
     let root = support::create_private_child_dir(temp.path(), "scope");
@@ -745,32 +563,6 @@ fn generic_local_embedding_cli_skips_input_images_and_discloses_wire_changes() {
         }),
         "{status}"
     );
-
-    let preview = device.success(&root, &["adapter", "approve", GENERIC_TOOL, "--preview"]);
-    assert_eq!(
-        preview["device_endpoints"][0]["binding"]["destination"],
-        URL
-    );
-    assert_eq!(
-        preview["device_endpoints"][0]["disclosure"]["content_types"],
-        json!(["query text", "document text"]),
-    );
-    device.success(&root, &["adapter", "approve", GENERIC_TOOL, "--yes"]);
-    device.generic_embedding_url(URL, "messages", "");
-
-    let status = device.success(&device.home, &["adapter", "status", GENERIC_TOOL]);
-    assert_eq!(status["effective"][0]["permitted"], true, "{status}");
-    assert_eq!(
-        status["device_endpoints"][0]["configured_disclosures"][0]["content_types"],
-        json!(["query text", "document text", "images"]),
-    );
-    assert_eq!(
-        status["grants"][0]["disclosure"]["content_types"],
-        json!(["query text", "document text"]),
-    );
-    device.success(&device.home, &["adapter", "revoke", GENERIC_TOOL]);
-    let status = device.success(&device.home, &["adapter", "status", GENERIC_TOOL]);
-    assert_eq!(status["effective"][0]["permitted"], false, "{status}");
 }
 
 #[test]
@@ -796,58 +588,15 @@ fn generic_local_embedding_cli_uses_selected_wire_for_index_images_and_query() {
         };
         device.generic_embedding_url(&peer.url(), wire, instruction);
         let before = peer.requests().len();
-        if wire == "input" {
-            device.success(&root, &["index", "--offline"]);
-            assert_eq!(peer.requests().len(), before);
-            let preview = device.success(&root, &["adapter", "approve", GENERIC_TOOL, "--preview"]);
-            let disclosure = preview["device_endpoints"][0].to_string();
-            assert!(disclosure.contains("document text"), "{preview}");
-            assert!(!disclosure.contains("\"images\""), "{preview}");
-            device.success(&root, &["adapter", "approve", GENERIC_TOOL, "--yes"]);
-        }
-        // The second profile uses the same device endpoint approval.
-        device.success(&root, &["index", "--offline"]);
+        device.success(&root, &["index"]);
         assert_chunk_vectors(&root);
         let after_index = peer.requests().len();
-        device.success(&root, &["index", "--offline"]);
+        device.success(&root, &["index"]);
         assert_eq!(
             peer.requests().len(),
             after_index,
             "reuse stored vectors across processes"
         );
-
-        let adapter_status = device.success(&root, &["adapter", "status", GENERIC_TOOL]);
-        let disclosure = &adapter_status["device_endpoints"][0]["configured_disclosures"][0];
-        assert_eq!(disclosure["tool_id"], GENERIC_TOOL, "{adapter_status}");
-        assert_eq!(
-            disclosure["content_types"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("images")),
-            wire == "messages",
-        );
-        let query = "wire-query-needle";
-        // Both wire profiles share a device registry. Select the scope that
-        // was indexed with the active profile for this wire assertion.
-        let search = device.success(
-            &root,
-            &[
-                "search",
-                query,
-                "--scope",
-                ".",
-                "--mode",
-                "vector",
-                "--offline",
-            ],
-        );
-        assert_eq!(search["resolved_mode"], "vector", "{search}");
-        assert_eq!(
-            search["searched_scopes"].as_array().unwrap().len(),
-            1,
-            "{search}"
-        );
-        assert_eq!(search["excluded_scopes"], json!([]), "{search}");
 
         let status = device.success(&root, &["status"]);
         let image_tasks: Vec<_> = status["tasks"]
@@ -869,6 +618,9 @@ fn generic_local_embedding_cli_uses_selected_wire_for_index_images_and_query() {
         } else {
             assert_eq!(image_tasks[0]["status"], "done", "{status}");
         }
+        let query = "wire-query-needle";
+        let search = device.success(&root, &["search", query, "--mode", "vector"]);
+        assert_eq!(search["resolved_mode"], "vector");
         let requests = peer.requests();
         let mut images = 0;
         for request in &requests[before..] {
@@ -923,7 +675,7 @@ fn approved_generic_document(device: &Device, root: &Path, peer: &Peer) {
     )
     .unwrap();
     device.generic_embedding_url(&peer.url(), "input", "");
-    device.success(root, &["adapter", "approve", GENERIC_TOOL, "--yes"]);
+    device.success(root, &["adapter", "external-send", "on"]);
 }
 
 #[test]
@@ -933,7 +685,7 @@ fn generic_local_embedding_rejects_wrong_response_index_without_publishing() {
     let root = support::create_private_child_dir(temp.path(), "scope");
     let peer = Peer::start(Reply::WrongIndex);
     approved_generic_document(&device, &root, &peer);
-    device.output(&root, &["index", "--offline"]);
+    device.output(&root, &["index"]);
     assert_eq!(peer.requests().len(), 1);
     assert_eq!(chunk_vector_count(&root), 0);
     let status = device.success(&root, &["status"]);
@@ -958,7 +710,7 @@ fn generic_local_embedding_retries_a_dimension_violation_in_the_next_process() {
     let root = support::create_private_child_dir(temp.path(), "scope");
     let peer = Peer::start(Reply::WrongWidthOnce);
     approved_generic_document(&device, &root, &peer);
-    device.output(&root, &["index", "--offline"]);
+    device.output(&root, &["index"]);
     assert_eq!(peer.requests().len(), 1);
     assert_eq!(chunk_vector_count(&root), 0);
     let status = device.success(&root, &["status"]);
@@ -975,7 +727,7 @@ fn generic_local_embedding_retries_a_dimension_violation_in_the_next_process() {
         "{status}"
     );
 
-    device.success(&root, &["index", "--offline"]);
+    device.success(&root, &["index"]);
     assert_eq!(peer.requests().len(), 2);
     assert_chunk_vectors(&root);
 }
@@ -987,7 +739,7 @@ fn generic_local_embedding_does_not_retry_an_http_400() {
     let root = support::create_private_child_dir(temp.path(), "scope");
     let peer = Peer::start(Reply::Reject);
     approved_generic_document(&device, &root, &peer);
-    device.output(&root, &["index", "--offline"]);
+    device.output(&root, &["index"]);
     assert_eq!(peer.requests().len(), 1);
     let status = device.success(&root, &["status"]);
     assert!(
@@ -1001,7 +753,7 @@ fn generic_local_embedding_does_not_retry_an_http_400() {
                 && task["next_retry_at"].is_null()),
         "{status}"
     );
-    device.output(&root, &["index", "--offline"]);
+    device.output(&root, &["index"]);
     assert_eq!(peer.requests().len(), 1);
     assert_eq!(chunk_vector_count(&root), 0);
 }
@@ -1025,10 +777,10 @@ fn generic_local_embedding_recovers_a_staged_result_without_http_or_billing() {
             .unwrap();
         }
         device.generic_embedding_url(&peer.url(), "messages", "");
-        device.success(&root, &["adapter", "approve", GENERIC_TOOL, "--yes"]);
+        device.success(&root, &["adapter", "external-send", "on"]);
 
         let first = device
-            .command(&root, &["index", "--offline"])
+            .command(&root, &["index"])
             .env(
                 "KIO_TEST_EMBEDDING_PUBLICATION_FAULT",
                 "before_source_write",
@@ -1081,7 +833,7 @@ fn generic_local_embedding_recovers_a_staged_result_without_http_or_billing() {
             }
         };
         billing_absent();
-        device.success(&root, &["index", "--offline"]);
+        device.success(&root, &["index"]);
         assert_eq!(requests_for_target(), 1, "{kind} was sent again");
         assert!(vector_count() > 0, "{kind} was not published");
         billing_absent();
