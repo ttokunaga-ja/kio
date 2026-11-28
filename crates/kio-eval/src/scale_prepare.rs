@@ -336,7 +336,7 @@ struct IndexOutput {
     status: String,
     approval_method: String,
     network_allowed: bool,
-    network_opt_in: bool,
+    external_send_hold_reason: String,
     pending_online_tasks: u64,
     pending_files: u64,
     paused_tasks: u64,
@@ -1022,7 +1022,7 @@ fn validate_index_output(
     })?;
     if output.approval_method != "yes"
         || output.network_allowed
-        || output.network_opt_in
+        || output.external_send_hold_reason != "offline"
         || output.pending_online_tasks != 0
         || output.pending_files != 0
         || output.paused_tasks != 0
@@ -1818,7 +1818,7 @@ esac
         let commit_hash = canonical_value_hash(&commit).unwrap();
         serde_json::json!({
             "status":"indexed", "approval_method":"yes", "network_allowed":false,
-            "network_opt_in":false, "pending_online_tasks":0, "paused_tasks":0,
+            "external_send_hold_reason":"offline", "pending_online_tasks":0, "paused_tasks":0,
             "pending_files":0, "failed_files":0, "normalized_files":1,
             "skipped_unrecognized_binary_files":0, "embedding_tasks_executed":0,
             "embedding_tasks_failed":0,
@@ -1924,6 +1924,23 @@ esac
                 assert!(validate_index_output(&output, expected).is_ok());
             }
         }
+    }
+
+    #[test]
+    fn offline_index_parser_requires_offline_hold_reason() {
+        let expected = IndexExpectation::Repair {
+            files: 1,
+            embeddings: 0,
+        };
+        let mut output = indexed_output();
+        assert!(validate_index_output(&output, expected.clone()).is_ok());
+        output["external_send_hold_reason"] = serde_json::json!("external_send_off");
+        assert!(validate_index_output(&output, expected.clone()).is_err());
+        output
+            .as_object_mut()
+            .unwrap()
+            .remove("external_send_hold_reason");
+        assert!(validate_index_output(&output, expected).is_err());
     }
 
     #[test]

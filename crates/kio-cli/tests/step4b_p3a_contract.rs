@@ -683,8 +683,17 @@ fn qa19_tools_toml_pricing_unknown_kind_is_a_schema_error() {
          [markdown.mistral_ocr_markdownize.pricing]\nbogus_kind = 0.01\n",
     )
     .unwrap();
-    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
+    let status = json_success(&dir, &["adapter", "status"]);
+    assert!(
+        status["adapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|adapter| {
+                adapter["role"] == "markdown" && adapter["hold_reason"] == "KIO-E-CONFIG-SCHEMA-001"
+            }),
+        "{status}"
+    );
 }
 
 /// QA19: a declared markdownize `pages` price makes `scan_approval`'s

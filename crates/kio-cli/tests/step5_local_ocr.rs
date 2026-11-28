@@ -664,6 +664,22 @@ fn s3e_offline_blocks_local_https_peer() {
     let local = [("KIO_TEST_LOCAL_OCR", "mock")];
     activate_local_ocr(&dir, &local);
     json_success(&dir, &["index", "--offline"], &local);
+    let scan = tasks(&dir)
+        .into_iter()
+        .find(|task| task["input_path"] == "scan.pdf")
+        .unwrap();
+    assert_eq!(scan["status"], "pending", "{scan}");
+    assert_eq!(scan["attempts"], 0, "{scan}");
+    assert!(scan["reservation_id"].is_null(), "{scan}");
+    assert!(
+        !chunk_texts(&dir)
+            .iter()
+            .any(|text| text.contains(MOCK_PAGE_TEXT)),
+        "offline must not index the OCR fixture output"
+    );
+    assert!(local_ocr_records(&dir).is_empty());
+
+    json_success(&dir, &["index"], &local);
     assert_local_batch_publication(&dir, &local);
 }
 

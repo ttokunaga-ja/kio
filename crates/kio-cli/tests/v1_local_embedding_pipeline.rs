@@ -1,6 +1,5 @@
-//! docs/07 §3/3.1: approved loopback embedding remains eligible with `--offline`.
-//! Independent offline/default fixtures must reach real TLS, whose EOF precedes
-//! any HTTP body, while local failure/backoff creates no billing or vector.
+//! docs/07 §3/3.1: offline blocks loopback embedding. The non-offline
+//! control reaches TLS, whose EOF precedes any HTTP body.
 
 mod support;
 
@@ -70,14 +69,18 @@ impl ClosingLoopback {
             "each fresh fixture must reach the loopback TLS transport"
         );
     }
-}
 
-impl Drop for ClosingLoopback {
-    fn drop(&mut self) {
+    fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }
+    }
+}
+
+impl Drop for ClosingLoopback {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -193,69 +196,77 @@ fn source_embedding_count(dir: &TempDir) -> i64 {
 }
 
 #[test]
-fn approved_local_embedding_peer_is_attempted_with_and_without_offline() {
+fn offline_blocks_local_https_embedding_and_default_attempts_it() {
+    let mut offline_peer = ClosingLoopback::start();
+    let offline = support::canonical_tempdir();
+    setup(&offline, &offline_peer);
+    let output = kio(&offline, &["--json", "index", "--offline"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["external_send_hold_reason"], "offline");
+    assert_eq!(report["embedding_tasks_executed"], 0);
+    assert_eq!(embedding_rows(&offline), (0, 0));
+    assert_eq!(source_embedding_count(&offline), 0);
+    offline_peer.stop();
+    assert_eq!(offline_peer.count(), 0, "offline must never connect");
+
     let peer = ClosingLoopback::start();
-    for args in [
-        &["--json", "index", "--offline"][..],
-        &["--json", "index"][..],
-    ] {
-        // Each posture gets fresh scope, device, grant and local execution state.
-        // A previous failed attempt/backoff cannot satisfy the next control.
-        let dir = support::canonical_tempdir();
-        setup(&dir, &peer);
-        let attempts_before = peer.count();
-        let output = kio(&dir, args).output().unwrap();
-        peer.wait_for_attempt_after(attempts_before);
-        assert!(
-            output.status.success() || [3, 4, 5, 6].contains(&output.status.code().unwrap_or(-1)),
-            "unexpected local TLS EOF outcome for {args:?}: stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        assert!(
-            peer.count() > attempts_before,
-            "{args:?} must attempt its own local TLS connection"
-        );
-        assert_eq!(
-            embedding_rows(&dir),
-            (0, 0),
-            "free local TLS failure must not reserve, journal or settle billing: {args:?}"
-        );
-        let tasks = fs::read_to_string(dir.path().join(".kio/tasks.jsonl")).unwrap();
-        let embedding = tasks
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .rfind(|task| task["type"] == "embedding")
-            .expect("local attempt must have a typed embedding task");
-        assert_eq!(embedding["status"], "failed", "{embedding}");
-        assert_eq!(
-            embedding["attempts"], 1,
-            "one fresh local attempt: {embedding}"
-        );
-        assert_ne!(
-            embedding["fallback_reason"], "result_unknown",
-            "{embedding}"
-        );
-        assert_eq!(
-            embedding["fallback_reason"], "network_error",
-            "TLS EOF has a typed transport failure: {embedding}"
-        );
-        let retry_at = embedding["next_retry_at"]
-            .as_str()
-            .expect("TLS EOF must retain retry backoff");
-        let created_at = embedding["created_at"].as_str().unwrap();
-        assert!(
-            kio_core::scope::parse_utc_seconds(retry_at).unwrap()
-                > kio_core::scope::parse_utc_seconds(created_at).unwrap(),
-            "network failure must retain a future retry deadline: {embedding}",
-        );
-        assert!(embedding["reservation_id"].is_null());
-        assert!(embedding["reserved_usd"].is_null());
-        assert!(embedding["reserved_month"].is_null());
-        assert_eq!(
-            source_embedding_count(&dir),
-            0,
-            "failed TLS cannot publish a vector: {args:?}"
-        );
-    }
+    let args = &["--json", "index"];
+    let dir = support::canonical_tempdir();
+    setup(&dir, &peer);
+    let attempts_before = peer.count();
+    let output = kio(&dir, args).output().unwrap();
+    peer.wait_for_attempt_after(attempts_before);
+    assert!(
+        output.status.success() || [3, 4, 5, 6].contains(&output.status.code().unwrap_or(-1)),
+        "unexpected local TLS EOF outcome for {args:?}: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        peer.count() > attempts_before,
+        "{args:?} must attempt its own local TLS connection"
+    );
+    assert_eq!(
+        embedding_rows(&dir),
+        (0, 0),
+        "free local TLS failure must not reserve, journal or settle billing: {args:?}"
+    );
+    let tasks = fs::read_to_string(dir.path().join(".kio/tasks.jsonl")).unwrap();
+    let embedding = tasks
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .rfind(|task| task["type"] == "embedding")
+        .expect("local attempt must have a typed embedding task");
+    assert_eq!(embedding["status"], "failed", "{embedding}");
+    assert_eq!(
+        embedding["attempts"], 1,
+        "one fresh local attempt: {embedding}"
+    );
+    assert_ne!(
+        embedding["fallback_reason"], "result_unknown",
+        "{embedding}"
+    );
+    assert_eq!(
+        embedding["fallback_reason"], "network_error",
+        "TLS EOF has a typed transport failure: {embedding}"
+    );
+    let retry_at = embedding["next_retry_at"]
+        .as_str()
+        .expect("TLS EOF must retain retry backoff");
+    let created_at = embedding["created_at"].as_str().unwrap();
+    assert!(
+        kio_core::scope::parse_utc_seconds(retry_at).unwrap()
+            > kio_core::scope::parse_utc_seconds(created_at).unwrap(),
+        "network failure must retain a future retry deadline: {embedding}",
+    );
+    assert!(embedding["reservation_id"].is_null());
+    assert!(embedding["reserved_usd"].is_null());
+    assert!(embedding["reserved_month"].is_null());
+    assert_eq!(
+        source_embedding_count(&dir),
+        0,
+        "failed TLS cannot publish a vector: {args:?}"
+    );
 }

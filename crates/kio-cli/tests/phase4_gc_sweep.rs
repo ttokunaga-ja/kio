@@ -1523,12 +1523,16 @@ fn active_marker_blocks_representative_writer_entrypoints_without_touching_marke
     let marker_path = dir.path().join(".kio/gc/in_progress");
     let marker_before = fs::read(&marker_path).unwrap();
 
+    // Device permission can be turned off while a scope sweep is interrupted.
+    let status = json_success(&dir, &["adapter", "external-send", "off"], NOW);
+    assert_eq!(status["external_send"], "off");
+    assert_eq!(fs::read(&marker_path).unwrap(), marker_before);
+
     // These are deliberately distinct writer families.  They must all acquire
     // the normal GC-aware StoreLock before their first durable side effect.
     for args in [
         &["index", "--offline", "--yes"][..],
         &["batch", "resume", "--offline"][..],
-        &["adapter", "external-send", "off"][..],
         &["repair", "rebuild-db", "--offline"][..],
         &["reindex", "--regenerate", "--yes", "--offline"][..],
         &["purge", "document.md", "--reason", "other", "--yes"][..],

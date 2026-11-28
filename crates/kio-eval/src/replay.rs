@@ -597,7 +597,10 @@ fn validate_result(
         "index" if status == Some("indexed") => {
             if value.get("failed_files").and_then(Value::as_u64) != Some(0)
                 || value.get("network_allowed").and_then(Value::as_bool) != Some(false)
-                || value.get("network_opt_in").and_then(Value::as_bool) != Some(false)
+                || value
+                    .get("external_send_hold_reason")
+                    .and_then(Value::as_str)
+                    != Some("offline")
                 || value.pointer("/commit/commit_type").and_then(Value::as_str) != Some("auto")
                 || value.pointer("/commit/message").and_then(Value::as_str)
                     != Some("kio index auto snapshot")
@@ -922,9 +925,9 @@ mod tests {
     #[test]
     fn index_rejects_network_or_partial() {
         let status = successful_status();
-        let out = BoundedProcessOutput { status, stdout: r#"{"status":"indexed","failed_files":0,"network_allowed":false,"network_opt_in":false,"commit":{"commit_type":"auto","message":"kio index auto snapshot"}}"#.into(), stderr: String::new(), duration: std::time::Duration::ZERO };
+        let out = BoundedProcessOutput { status, stdout: r#"{"status":"indexed","failed_files":0,"network_allowed":false,"external_send_hold_reason":"offline","commit":{"commit_type":"auto","message":"kio index auto snapshot"}}"#.into(), stderr: String::new(), duration: std::time::Duration::ZERO };
         assert!(validate_result("index", &out, None).is_ok());
-        let out = BoundedProcessOutput { stdout: r#"{"status":"indexed","failed_files":1,"network_allowed":false,"network_opt_in":false,"commit":{"commit_type":"auto","message":"kio index auto snapshot"}}"#.into(), ..out };
+        let out = BoundedProcessOutput { stdout: r#"{"status":"indexed","failed_files":1,"network_allowed":false,"external_send_hold_reason":"offline","commit":{"commit_type":"auto","message":"kio index auto snapshot"}}"#.into(), ..out };
         assert!(validate_result("index", &out, None).is_err());
     }
 
@@ -1100,7 +1103,7 @@ case "${2-}" in
     printf '%s\n' '{"status":"initialized"}'
     ;;
   index)
-    printf '%s\n' '{"status":"indexed","failed_files":0,"network_allowed":false,"network_opt_in":false,"commit":{"commit_type":"auto","message":"kio index auto snapshot"}}'
+    printf '%s\n' '{"status":"indexed","failed_files":0,"network_allowed":false,"external_send_hold_reason":"offline","commit":{"commit_type":"auto","message":"kio index auto snapshot"}}'
     ;;
   snapshot)
     printf '{"status":"created","commit":{"commit_type":"manual","message":"%s"}}\n' "${5-}"
