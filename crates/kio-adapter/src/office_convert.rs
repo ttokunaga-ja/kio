@@ -36,9 +36,9 @@ use crate::office_runtime_identity::{
 };
 use crate::platform::{
     DEFAULT_OFFICE_CONVERTER_PROGRAM, OFFICE_LAUNCH_PROFILE, OFFICE_QUERY_VERSION,
-    OFFICE_REDIRECT_SHARED_CACHE, OfficeRuntime, file_url, finish_scratch, office_conversion_paths,
-    office_render_sandbox, private_temp_dir, restrict_renderer_state_directory,
-    scratch_recovery_note,
+    OFFICE_REDIRECT_SHARED_CACHE, OfficeIsolationPolicy, OfficeRuntime, file_url, finish_scratch,
+    office_conversion_paths, office_render_sandbox, private_temp_dir,
+    restrict_renderer_state_directory, scratch_recovery_note,
 };
 use crate::{AdapterError, Result};
 
@@ -90,7 +90,7 @@ enum ConverterBackend {
     Seam {
         fixture_path: PathBuf,
     },
-    Real(RealRenderer),
+    Real(Box<RealRenderer>),
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +100,7 @@ struct RealRenderer {
     runtime_snapshot: Box<RuntimeSnapshot>,
     runtime: OfficeRuntime,
     control: ControlHandle,
+    isolation: OfficeIsolationPolicy,
     #[cfg(test)]
     native_acceptance_diagnostics: bool,
 }
@@ -119,6 +120,16 @@ impl OfficeConverter {
             renderer.native_acceptance_diagnostics = true;
         }
         self
+    }
+
+    /// Warning for a converter that has selected the direct launch path.
+    #[must_use]
+    pub fn isolation_warning(&self) -> Option<&'static str> {
+        match &self.backend {
+            #[cfg(debug_assertions)]
+            ConverterBackend::Seam { .. } => None,
+            ConverterBackend::Real(renderer) => renderer.isolation.warning(),
+        }
     }
 
     /// Verify readiness for this format and return its provenance version.
@@ -174,7 +185,7 @@ impl OfficeConverter {
                     program_fingerprint,
                     runtime,
                     ..
-                } = renderer;
+                } = renderer.as_ref();
                 digest.update(sources.program().as_os_str().as_encoded_bytes());
                 digest.update(b"\0");
                 digest.update(program_fingerprint.digest.as_bytes());
@@ -330,13 +341,7 @@ pub fn resolve_office_converter_with_control(
         });
     };
     #[cfg(debug_assertions)]
-    if let Some(error) = control
-        .debug()
-        .adapters
-        .office_isolation_failure
-        .known()
-        .and_then(|selector| crate::platform::office_isolation_fault(selector))
-    {
+    if let Some(error) = OfficeIsolationPolicy::new(control).injected_rejection() {
         return Err(OfficeUnavailable {
             state: "unusable",
             reason: error.to_string(),
@@ -401,7 +406,7 @@ fn resolve_real_converter(
     )?;
     renderer.verify_initial_runtime(deadline)?;
     Ok(OfficeConverter {
-        backend: ConverterBackend::Real(renderer),
+        backend: ConverterBackend::Real(Box::new(renderer)),
         probes: Arc::default(),
     })
 }
@@ -440,6 +445,7 @@ impl RealRenderer {
             runtime,
             runtime_snapshot: Box::new(runtime_snapshot),
             control: control.clone(),
+            isolation: OfficeIsolationPolicy::new(control),
             #[cfg(test)]
             native_acceptance_diagnostics: false,
         })
@@ -451,6 +457,25 @@ impl RealRenderer {
             &self.runtime_snapshot,
             &self.program_fingerprint,
             deadline,
+        )
+    }
+
+    fn run_renderer(
+        &self,
+        sandbox: &kio_process::confinement::RenderSandbox,
+        arguments: impl IntoIterator<Item = OsString>,
+        environment: &[(OsString, OsString)],
+        timeout: Duration,
+        deadline: Instant,
+        phase: &str,
+    ) -> std::result::Result<BoundedProcessOutput, ConfinementError> {
+        self.isolation.run(
+            sandbox,
+            arguments,
+            environment,
+            renderer_process_options(timeout),
+            deadline,
+            || self.verify_runtime(phase, deadline),
         )
     }
 
@@ -484,15 +509,16 @@ impl RealRenderer {
             .runtime_snapshot
             .pin_before_launch(deadline)
             .map_err(verification_error)?;
-        let result = sandbox.run_checked_until(
+        let result = self.run_renderer(
+            &sandbox,
             [OsString::from("--headless"), OsString::from("--norestore")]
                 .into_iter()
                 .chain(bootstrap)
                 .chain([OsString::from("--version")]),
             &environment,
-            renderer_process_options(OFFICE_PROBE_TIMEOUT),
+            OFFICE_PROBE_TIMEOUT,
             deadline,
-            || self.verify_runtime("before version query", deadline),
+            "before version query",
         );
         match advisory_version_output(result) {
             Ok(stdout) => {
@@ -803,19 +829,20 @@ impl RealRenderer {
             .runtime_snapshot
             .pin_before_launch(deadline)
             .map_err(verification_error)?;
-        let output = match sandbox.run_checked_until(
+        let output = match self.run_renderer(
+            &sandbox,
             arguments,
             &environment,
-            renderer_process_options(OFFICE_CONVERT_TIMEOUT),
+            OFFICE_CONVERT_TIMEOUT,
             deadline,
-            || self.verify_runtime("before conversion", deadline),
+            "before conversion",
         ) {
             Ok(output) => output,
             Err(err) => {
                 // Platform cleanup retains scratch whenever recovery owns it.
                 let recovery_note = scratch_recovery_note(scratch);
                 return Err(AdapterError::ContractViolation(format!(
-                    "office converter {} failed within confinement: {err}{recovery_note}",
+                    "office converter {} failed: {err}{recovery_note}",
                     program.display()
                 )));
             }
@@ -1271,7 +1298,7 @@ mod tests {
         .unwrap();
         (
             OfficeConverter {
-                backend: ConverterBackend::Real(renderer),
+                backend: ConverterBackend::Real(Box::new(renderer)),
                 probes: accepted_test_probes(),
             },
             package,
@@ -1469,6 +1496,63 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(error.state, "unusable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn device_opt_in_runs_verified_office_conversion_and_records_warning() {
+        use kio_core::test_control::{DebugTestControl, TestEnvGuard, test_env_lock};
+
+        let _lock = test_env_lock().lock().unwrap();
+        let device = tempfile::tempdir().unwrap();
+        let config = device.path().join("kio/config.toml");
+        std::fs::create_dir(config.parent().unwrap()).unwrap();
+        let _xdg = TestEnvGuard::set("XDG_CONFIG_HOME", device.path());
+        let _failure = TestEnvGuard::set("KIO_TEST_OFFICE_ISOLATION_FAILURE", "startup");
+        let control = ControlHandle::new(DebugTestControl::from_env());
+        assert!(
+            OfficeIsolationPolicy::new(&control)
+                .injected_rejection()
+                .is_some()
+        );
+
+        std::fs::write(&config, "[office]\nallow_unisolated_conversion = true\n").unwrap();
+        let script = device.path().join("renderer");
+        executable_script(
+            &script,
+            r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --outdir ]; then shift; out=$1; fi
+    shift
+done
+test -n "$out" || exit 1
+printf '%%PDF-1.4\nfixture\n1 0 obj\n<< /Type /Page >>\nendobj\n%%%%EOF\n' > "$out/input.pdf"
+"#,
+        );
+        let (mut converter, _) = fixture_converter(&script);
+        let ConverterBackend::Real(renderer) = &mut converter.backend else {
+            unreachable!();
+        };
+        renderer.isolation = OfficeIsolationPolicy::new(&control);
+        assert!(converter.isolation_warning().is_none());
+        assert!(
+            converter
+                .convert_to_pdf(DOCX_PROBE_FIXTURE, DOCX_MEDIA_TYPE)
+                .unwrap()
+                .starts_with(b"%PDF")
+        );
+        assert!(
+            converter
+                .isolation_warning()
+                .unwrap()
+                .contains("without filesystem and network isolation")
+        );
+
+        executable_script(&script, "#!/bin/sh\nexit 0\n");
+        let error = converter
+            .convert_to_pdf(DOCX_PROBE_FIXTURE, DOCX_MEDIA_TYPE)
+            .unwrap_err();
+        assert!(error.to_string().contains("before conversion"), "{error}");
     }
 
     #[cfg(unix)]
@@ -2682,7 +2766,7 @@ mod tests {
             .verify_initial_runtime(deadline)
             .expect("verify copied bundle signature");
         let converter = OfficeConverter {
-            backend: ConverterBackend::Real(renderer),
+            backend: ConverterBackend::Real(Box::new(renderer)),
             probes: accepted_test_probes(),
         };
         let catalog = private_bundle.join("Contents/Resources/services/services.rdb");

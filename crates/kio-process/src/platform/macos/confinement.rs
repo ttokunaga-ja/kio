@@ -12,8 +12,8 @@ use std::{
 
 #[derive(Debug, Clone)]
 pub(crate) struct NativeRenderSandbox {
-    program: PathBuf,
-    scratch: PathBuf,
+    pub(crate) program: PathBuf,
+    pub(crate) scratch: PathBuf,
     runtime_roots: Vec<PathBuf>,
     limits: RenderResourceLimits,
 }
@@ -51,7 +51,7 @@ impl NativeRenderSandbox {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        let mut command = self.macos_command(args)?;
+        let mut command = self.macos_command(args, ".kio-render.sb")?;
         command.env_clear().envs(environment.iter().cloned());
         Ok(run_bounded_command_with_unix_renderer_limits(
             &mut command,
@@ -64,7 +64,33 @@ impl NativeRenderSandbox {
         )?)
     }
 
-    fn macos_command<I, S>(&self, args: I) -> Result<Command, ConfinementError>
+    pub(crate) const LAUNCHER_DIAGNOSTIC: &str = "sandbox-exec: ";
+
+    pub(crate) fn probe_launcher(
+        &self,
+        options: BoundedProcessOptions,
+        start: RendererStart<'_>,
+    ) -> Option<BoundedProcessOutput> {
+        let mut probe = self.clone();
+        probe.program = PathBuf::from("/usr/bin/true");
+        probe.runtime_roots.push(probe.program.clone());
+        let mut command = probe
+            .macos_command::<_, &str>([], ".kio-render-check.sb")
+            .ok()?;
+        command.env_clear();
+        run_bounded_command_with_unix_renderer_limits(
+            &mut command,
+            options,
+            None,
+            &self.scratch,
+            self.limits.max_file_bytes,
+            self.limits.max_physical_memory_bytes,
+            start,
+        )
+        .ok()
+    }
+
+    fn macos_command<I, S>(&self, args: I, profile_name: &str) -> Result<Command, ConfinementError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
@@ -75,7 +101,7 @@ impl NativeRenderSandbox {
                 "/usr/bin/sandbox-exec",
             ));
         }
-        let profile = self.scratch.join(".kio-render.sb");
+        let profile = self.scratch.join(profile_name);
         let profile_source = macos_profile(&self.scratch, &self.runtime_roots);
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -150,4 +176,46 @@ fn macos_profile(scratch: &Path, runtime_roots: &[PathBuf]) -> String {
 fn sandbox_literal(path: &Path) -> String {
     let text = path.to_string_lossy();
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[cfg(test)]
+#[test]
+fn office_fallback_accounts_for_the_real_seatbelt_launcher_result() {
+    use crate::confinement::RenderSandbox;
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+
+    let scratch = tempfile::tempdir().unwrap();
+    let make_sandbox = |directory: &Path| {
+        RenderSandbox::new(
+            Path::new("/usr/bin/true"),
+            directory,
+            [],
+            RenderResourceLimits::default(),
+        )
+        .unwrap()
+    };
+    let options = BoundedProcessOptions::default();
+    let isolated = make_sandbox(scratch.path()).run::<_, &str>([], &[], options);
+    let isolation_available = isolated.is_ok_and(|output| output.status.success());
+
+    let scratch = tempfile::tempdir().unwrap();
+    let used_direct = Cell::new(false);
+    let result = make_sandbox(scratch.path())
+        .run_with_office_fallback::<_, &str>(
+            [],
+            &[],
+            options,
+            Instant::now() + Duration::from_secs(10),
+            |direct| {
+                used_direct.set(direct);
+                Ok(())
+            },
+            None,
+        )
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(used_direct.get(), !isolation_available);
 }

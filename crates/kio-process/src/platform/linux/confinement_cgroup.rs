@@ -65,7 +65,7 @@ fn component_error(component: &str, error: io::Error) -> io::Error {
 #[cfg(debug_assertions)]
 pub fn injected_linux_isolation_failure_for_test(selector: &str) -> ConfinementError {
     if selector == "startup" {
-        return ConfinementError::Process(scope_startup_failure());
+        return ConfinementError::Setup(io::Error::other(scope_startup_failure()));
     }
     let Some((component, state)) = selector.split_once(':') else {
         return ConfinementError::Resource(invalid("unknown isolation fault selector"));
@@ -85,7 +85,7 @@ pub fn injected_linux_isolation_failure_for_test(selector: &str) -> ConfinementE
         "unusable" => io::Error::from(io::ErrorKind::PermissionDenied),
         _ => return ConfinementError::Resource(invalid("unknown isolation fault state")),
     };
-    ConfinementError::Resource(component_error(component, error))
+    ConfinementError::Setup(component_error(component, error))
 }
 fn scope_startup_failure() -> Error {
     isolation(
@@ -96,12 +96,13 @@ fn isolation(message: &'static str) -> Error {
     Error::Isolation(invalid(message))
 }
 
-pub(super) fn run<I, S>(
+pub(crate) fn run<I, S>(
     sandbox: &NativeRenderSandbox,
     args: I,
     environment: &[(OsString, OsString)],
     options: BoundedProcessOptions,
     start: RendererStart<'_>,
+    access_isolation: bool,
 ) -> Result<BoundedProcessOutput, ConfinementError>
 where
     I: IntoIterator<Item = S>,
@@ -120,16 +121,22 @@ where
             "invalid aggregate memory budget",
         )));
     }
-    validate_mounts(sandbox)?;
-    let systemd_run = trusted_helper("/usr/bin/systemd-run")?;
-    let systemctl = trusted_helper("/usr/bin/systemctl")?;
-    let shell = trusted_helper("/bin/bash")?;
-    let bwrap = trusted_helper("/usr/bin/bwrap")?;
+    if access_isolation {
+        validate_mounts(sandbox)?;
+    }
+    let systemd_run = trusted_helper("/usr/bin/systemd-run").map_err(ConfinementError::Setup)?;
+    let systemctl = trusted_helper("/usr/bin/systemctl").map_err(ConfinementError::Setup)?;
+    let shell = trusted_helper("/bin/bash").map_err(ConfinementError::Setup)?;
+    let launcher = if access_isolation {
+        trusted_helper("/usr/bin/bwrap").map_err(ConfinementError::AccessSetup)?
+    } else {
+        trusted_helper("/usr/bin/env").map_err(ConfinementError::Setup)?
+    };
     let uid = unsafe { libc::geteuid() };
     let runtime = PathBuf::from(format!("/run/user/{uid}"));
     validate_runtime(&runtime, uid).map_err(|error| match error {
         ConfinementError::Resource(error) => {
-            ConfinementError::Resource(component_error("systemd user manager", error))
+            ConfinementError::Setup(component_error("systemd user manager", error))
         }
         other => other,
     })?;
@@ -149,9 +156,9 @@ where
     #[cfg(not(test))]
     let gate_script = GATE;
     let cgroup_mount = open_directory(Path::new("/sys/fs/cgroup"))
-        .map_err(|error| ConfinementError::Resource(component_error("cgroup v2", error)))?;
+        .map_err(|error| ConfinementError::Setup(component_error("cgroup v2", error)))?;
     verify_cgroup_fs(&cgroup_mount)
-        .map_err(|error| ConfinementError::Resource(component_error("cgroup v2", error)))?;
+        .map_err(|error| ConfinementError::Setup(component_error("cgroup v2", error)))?;
     let scratch_file = open_directory(&sandbox.scratch).map_err(ConfinementError::Resource)?;
     let (keep_read, keep_write) = pipe()?;
     let (ready_read, ready_write) = pipe()?;
@@ -190,11 +197,13 @@ where
         cleanup_deadline: None,
         cleaned: false,
         launched: false,
+        activation_verified: false,
         scratch: UnixRendererMonitor::new(
             scratch_file,
             sandbox.scratch.clone(),
             sandbox.limits.max_file_bytes,
             0,
+            None,
         ),
     };
     let mut command = Command::new(systemd_run);
@@ -230,20 +239,9 @@ where
         .args(["-c", gate_script, "kio-render-gate"])
         .arg(keep_fd.to_string())
         .arg(ready_fd.to_string())
-        .arg(bwrap);
-    let bubblewrap = sandbox.linux_command(args);
-    command.arg("--clearenv");
-    for (name, value) in environment {
-        if name.is_empty() || name.as_encoded_bytes().contains(&b'=') {
-            return Err(ConfinementError::Resource(invalid(
-                "invalid explicit renderer environment",
-            )));
-        }
-        command.arg("--setenv").arg(name).arg(value);
-    }
-    command
-        .args(bubblewrap.get_args())
-        .current_dir(&sandbox.scratch);
+        .arg(launcher);
+    configure_renderer_command(&mut command, sandbox, args, environment, access_isolation)?;
+    command.current_dir(&sandbox.scratch);
     apply_unix_limits(&mut command, sandbox.limits, false)?;
     configure_helper(&mut command, Some((keep_fd, ready_fd)));
     start.remaining()?;
@@ -256,7 +254,50 @@ where
             Ok(_) => format!("cleanup failed: {cleanup}"),
         })));
     }
-    result.map_err(ConfinementError::from)
+    match result {
+        Err(Error::Isolation(error)) if !monitor.activation_verified => {
+            Err(ConfinementError::Setup(error))
+        }
+        other => other.map_err(ConfinementError::from),
+    }
+}
+
+fn configure_renderer_command<I, S>(
+    command: &mut Command,
+    sandbox: &NativeRenderSandbox,
+    args: I,
+    environment: &[(OsString, OsString)],
+    access_isolation: bool,
+) -> Result<(), ConfinementError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    command.arg(if access_isolation { "--clearenv" } else { "-i" });
+    if !access_isolation {
+        command.arg("--");
+    }
+    for (name, value) in environment {
+        if name.is_empty() || name.as_encoded_bytes().contains(&b'=') {
+            return Err(ConfinementError::Resource(invalid(
+                "invalid explicit renderer environment",
+            )));
+        }
+        if access_isolation {
+            command.arg("--setenv").arg(name).arg(value);
+        } else {
+            let mut entry = name.clone();
+            entry.push("=");
+            entry.push(value);
+            command.arg(entry);
+        }
+    }
+    if access_isolation {
+        command.args(sandbox.linux_command(args).get_args());
+    } else {
+        command.arg(&sandbox.program).args(args);
+    }
+    Ok(())
 }
 
 fn pipe() -> Result<(File, File), ConfinementError> {
@@ -343,7 +384,7 @@ fn validate_mounts(sandbox: &NativeRenderSandbox) -> Result<(), ConfinementError
         .map_err(ConfinementError::Resource)?;
     Ok(())
 }
-fn trusted_helper(path: &str) -> Result<PathBuf, ConfinementError> {
+fn trusted_helper(path: &str) -> io::Result<PathBuf> {
     trusted_helper_inner(path).map_err(|error| {
         let absent = matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound);
         let state = if error.kind() == io::ErrorKind::NotFound && absent {
@@ -351,10 +392,7 @@ fn trusted_helper(path: &str) -> Result<PathBuf, ConfinementError> {
         } else {
             "unusable"
         };
-        ConfinementError::Resource(io::Error::new(
-            error.kind(),
-            format!("sandbox helper {path} is {state}: {error}"),
-        ))
+        io::Error::new(error.kind(), format!("sandbox helper {path} is {state}: {error}"))
     })
 }
 fn trusted_helper_inner(path: &str) -> io::Result<PathBuf> {
@@ -702,7 +740,8 @@ struct Scope<'a> {
     cleanup_deadline: Option<Instant>,
     cleaned: bool,
     launched: bool,
-    scratch: UnixRendererMonitor,
+    activation_verified: bool,
+    scratch: UnixRendererMonitor<'a>,
 }
 impl Scope<'_> {
     fn manager(&self, args: &[&str]) -> io::Result<BoundedProcessOutput> {
@@ -1073,6 +1112,7 @@ impl BoundedProcessMonitor for Scope<'_> {
             }
             return Err(isolation("test refusal before renderer activation"));
         }
+        self.activation_verified = true;
         self.start.verify()?;
         let mut gate = child
             .stdin

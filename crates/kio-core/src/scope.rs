@@ -822,6 +822,11 @@ fn required_lock_integer(object: &Map<String, Value>, key: &str, field: &str) ->
 /// `[search]` block) are NOT checked here — they change behavior, they are not
 /// rejected.
 pub(crate) fn enforce_scope_config_semantics(config: &Value) -> Result<()> {
+    if config.get("office").is_some() {
+        return Err(KioError::schema(
+            "[office] is device-local and cannot be stored in .kio/config.toml",
+        ));
+    }
     enforce_config_semantics(config)?;
     if config
         .get("adapter")
@@ -2946,6 +2951,18 @@ mod tests {
             "adapter": { "policy": { "offline_api": { "timeout_seconds": 1800 } } }
         });
         assert!(enforce_config_semantics(&config).is_ok());
+    }
+
+    #[test]
+    fn office_isolation_opt_in_is_device_only() {
+        let config = serde_json::json!({"office": {"allow_unisolated_conversion": true}});
+        super::validate_json_schema(super::SchemaKind::Config, &config).unwrap();
+        assert!(
+            enforce_scope_config_semantics(&config)
+                .unwrap_err()
+                .message()
+                .contains("device-local")
+        );
     }
 
     #[test]

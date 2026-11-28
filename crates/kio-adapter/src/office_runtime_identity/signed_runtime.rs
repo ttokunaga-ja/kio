@@ -2,13 +2,6 @@ use crate::office_runtime_identity::{ExecutableFingerprint, RuntimeSnapshot};
 use kio_process::confinement::RenderSources;
 use std::{io, path::PathBuf, time::Instant};
 
-#[cfg(debug_assertions)]
-pub(crate) fn office_isolation_fault(
-    _: &str,
-) -> Option<kio_process::confinement::ConfinementError> {
-    None
-}
-
 impl crate::platform::OfficeRuntime {
     pub(crate) fn bind_runtime(&self, sources: RenderSources) -> crate::Result<RenderSources> {
         Ok(sources)

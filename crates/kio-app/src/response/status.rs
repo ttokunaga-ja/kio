@@ -91,12 +91,21 @@ pub(crate) fn office_readiness(
                         .map(|error| format!("{format}: {}", error.reason))
                 })
                 .collect::<Vec<_>>();
+            let warning = converter.isolation_warning();
             if reasons.is_empty() {
-                return None;
+                return warning.map(|warning| OfficeReadiness {
+                    state: "warning",
+                    reason: warning.to_owned(),
+                    alternatives: "",
+                });
             }
             OfficeUnavailable {
                 state: "unusable",
-                reason: reasons.join(" | "),
+                reason: warning
+                    .into_iter()
+                    .chain(reasons.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
             }
         }
     };

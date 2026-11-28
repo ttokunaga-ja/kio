@@ -328,7 +328,7 @@ CI の配布物 SHA pin は再現性のため維持し、製品の一般的な�
 Linux の distro / TDF / portable の配置は実際に必要な read-only runtime root の検証で受け入れ、
 固定 `/opt/libreoffice<major>.<minor>` と sibling 名だけで決めない。runtime 内の symlink は
 解決した対象を同じ許可済み runtime closure に固定できる場合だけ許可し、任意の host path へ
-読み取り権限を広げない。Linux の network / unrelated private files / write の隔離を保った状態で probe を実行する。
+読み取り権限を広げない。probe には変換と同じ隔離方針を適用する。
 Debian・Ubuntu のパッケージと標準の `/opt/libreoffice<major>.<minor>` に配置された TDF の DEB は、
 構成済みの dpkg 台帳で所属と内容を照合する。この配置では `SHA256SUMS` があっても dpkg の照合を必須とする。
 portable では、信頼できる配布物のファイル一覧を展開先直下の `SHA256SUMS` として用意する。
@@ -341,7 +341,12 @@ portable では、信頼できる配布物のファイル一覧を展開先直�
 renderer scratch は [Kio 作成物の保護](10-operations.md#43-kio-created-object-boundary) に従う。
 
 変換には呼出しごとの private scratch と LibreOffice profile を用意し、環境変数は明示した値だけを渡す。
-Linux と macOS は関連のない private file とネットワークへのアクセスを隔離し、隔離できなければ変換を拒否する。
+Linux と macOS は関連のない private file とネットワークへのアクセスを隔離する。
+隔離を構成できない場合は、端末の `config.toml` に `[office]` の
+`allow_unisolated_conversion = true` がある場合に限り、隔離なしで probe・変換を行い、`status` の `office_readiness` と `index` の標準エラーに警告を表示する。
+既定値は `false` で、隔離不能の理由を表示する。`.kio/config.toml` にこの設定は置けない。Windows の起動方式は従来どおり。
+隔離なしでも、実行体と runtime の検査、専用 scratch、環境変数の制限、時間・メモリ・出力の制限を適用する。
+Linux では利用可能な cgroup の制限を隔離なしでも維持する。cgroup を構成できず直接起動する場合は、プロセスごとの CPU・アドレス空間の上限を適用する。
 Office 入力は 100 MiB、PDF 出力は 250 MiB とする。変換の wall-clock と CPU 時間の上限は各 300 秒、
 対応環境のアドレス空間・Job メモリの上限は 2 GiB とする。scratch 増加の監視はカーネルの disk quota を
 提供しない。macOS の scratch 監視では、`cache/fontconfig` にある Fontconfig の互換キャッシュ名が
@@ -361,16 +366,16 @@ Job の close 時にも全プロセスを終了させる。
 macOS では fork を禁止し、物理メモリの使用量を 50 ms ごとに観測して 2 GiB の閾値を適用する。
 超過または観測不能は timeout と同じ終了・回収条件に従う。この観測値は瞬間的なカーネル上限を表さない。
 UNO service catalog は有界な private copy を使う。構造上有効な独立した MacSpellChecker の定義が
-一件だけあればその定義だけを除去し、他の bytes を保持する。該当定義が存在しない構成では、隔離内での
+一件だけあればその定義だけを除去し、他の bytes を保持する。該当定義が存在しない構成では、設定された隔離方針での
 実変換 probe が成功すれば未変更の private copy を使える。構造不正や曖昧な一致は拒否する。
 呼出しごとに catalog の元の実体を再検証する。
 
 **Office package preflight (DOCX / PPTX)**: LibreOffice に渡す前に raw ZIP を最大 100 MiB、central-directory を最大 4,096 entry、各 member を最大 32 MiB、全 member の declared aggregate を最大 256 MiB として検証する。必要な `[Content_Types].xml`、`_rels/.rels`、main XML の読取り合計は 6 MiB に制限し、CRC を検証して読む。encrypted / split ZIP、ZIP64、重複・非 UTF-8・unsafe part name、非 Stored/Deflated member は拒否する。XML は UTF-8、nesting 256、attribute 1,024 を上限とし、DTD/entity declaration を受けない。DOCX / PPTX ごとに genuine な MIME override、内部 root relationship、main part と namespace を検証する。preflight failure は renderer を起動せず contract violation とする。
 
-**Linux renderer の資源境界 (v1 必須契約)**: 変換ごとに systemd user scope と cgroup v2 を
+**Linux renderer の資源境界**: 変換ごとに systemd user scope と cgroup v2 を
 使用し、本文を処理する前に実際の所属と制限値を確認する。CPU / memory / pids controller、
 `cgroup.kill`、安全な descriptor 相対解決、利用者の systemd manager が必須であり、
-不足時は変換を拒否する。製品が sudo を呼び出したり、ホストの権限設定を変更したりしない。
+不足時は、上記の端末設定を明示した場合だけ個別のプロセス上限で変換する。製品が sudo を呼び出したり、ホストの権限設定を変更したりしない。
 native Actions の受入対象は Ubuntu 24.04 / systemd 255 である。
 Linux desktop の対応条件は、この user manager と delegated cgroup v2 の資源制御、および既存の
 filesystem/network 隔離を実検査で満たす構成とする。失敗時は `systemd user manager`、controller 名、
@@ -378,7 +383,7 @@ filesystem/network 隔離を実検査で満たす構成とする。失敗時は 
 しない。隔離不能時も text/Markdown、PDF text layer、XLSX 直接抽出、既存保存内容の検索など
 利用可能な経路を案内する。sudo・ホスト設定変更や隔離なしへの暗黙縮退は行わない。
 
-既定値は invocation 全体で memory 2 GiB、swap 0、task 64、CPU bandwidth 1 CPU とする。
+cgroup 使用時の既定値は invocation 全体で memory 2 GiB、swap 0、task 64、CPU bandwidth 1 CPU とする。
 task 数には launcher、監視用の待機プロセス、renderer の全 thread を含む。
 CPU 時間は `cpu.stat` の合計を定期確認する。時間の上限判定には監視間隔と quota period による
 超過があり、瞬時の停止を保証する値ではない。memory / task 上限はカーネルで適用する。
@@ -391,7 +396,7 @@ OOM は scope 全体を終了させ、task 上限への抵触や資源情報の�
 成功時も残存する scope 内プロセスを終了し、空になったことを確認してから出力を受け入れる。
 確認できない場合は成功を返さない。親終了時の停止に加え、systemd の有限 runtime と
 明示した全プロセスへの SIGKILL を独立した終了手段とする。renderer には user bus、
-host cgroup / procfs、制御 descriptor を渡さず、既存の filesystem / network 隔離を保つ。
+制御 descriptor を渡さない。隔離を適用する起動では host cgroup / procfs と filesystem / network へのアクセスも制限する。
 この契約の実装・試験状況は [v1 実装記録](../tasks/v1-plan.md) に記録し、
 前提検査の成功だけで実変換や native Actions の合格とは扱わない。
 
