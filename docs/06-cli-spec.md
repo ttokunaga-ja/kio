@@ -477,6 +477,10 @@ preview 内容:
 3. `--yes` は local ingest 確認だけを省略し、端末の外部送信状態、秘密送信確認、trust state を変更しない。
 ```
 
+公開済み index 結果の JSON は、新規外部送信を全体で保留した理由を
+`external_send_hold_reason` に出す。`--offline` では `"offline"`、
+それ以外で端末の外部送信が OFF なら `"external_send_off"`。
+
 ---
 
 # 3. Search

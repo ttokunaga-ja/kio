@@ -21,6 +21,7 @@ fn query_invalid_completion_never_settles_success_or_publishes_a_vector() {
     let mut debug = DebugTestControl::from_env();
     debug.cli.query_embed_trace = Some(trace.clone());
     let control = ControlHandle::new(debug);
+    crate::external_send::set(&control, true).unwrap();
     let context = crate::context::test_support::context(&root);
     let settings = Arc::new(AdapterRuntimeSettings::default());
     let locks = kio_core::scope::LockSession::default();

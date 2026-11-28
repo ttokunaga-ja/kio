@@ -272,7 +272,13 @@ fn retarget_is_exact_deterministic_and_preserves_scope_bytes() {
     fs::write(&batch, format!("{issued}\n")).unwrap();
     let batch_verified = success(
         &dir,
-        &["evidence", "verify", batch.to_str().unwrap(), "--strict"],
+        &[
+            "evidence",
+            "verify",
+            "--batch",
+            batch.to_str().unwrap(),
+            "--strict",
+        ],
     );
     assert_eq!(batch_verified["results"][0]["result"]["status"], "alive");
 }

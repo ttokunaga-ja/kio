@@ -876,10 +876,13 @@ fn preview_and_failed_index_never_start_after_index_gc() {
 
     // A rejected index invocation is never a successful index result, and
     // must not create a marker or consume the stale tree.
-    let failed = kio(&dir, &["index", "--offline", "--json"])
+    fs::write(dir.path().join(".kio/tool-lock.json"), b"{}").unwrap();
+    let failed = kio(&dir, &["index", "--offline", "--yes", "--json"])
         .output()
         .unwrap();
-    assert!(!failed.status.success());
+    assert_eq!(failed.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+    assert_eq!(error["error_code"], "KIO-E-CONFIG-SCHEMA-001");
     assert_eq!(fs::read(tree_path(&dir, &tree)).unwrap(), before);
     assert!(!dir.path().join(".kio/gc").exists());
 }

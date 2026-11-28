@@ -412,25 +412,48 @@ fn selected_adapter_profile_and_credential_stay_strict() {
     let _lock = kio_core::test_control::test_env_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    initialize_ledger();
-    let root = fixture();
-    let _local = TestEnvGuard::remove("KIO_EVAL_DETERMINISTIC_EMBED");
-    let _mock = TestEnvGuard::set("KIO_TEST_GEMINI_EMBED", "mock");
-    let trace = root.path().join("query-send-trace");
-    let _trace = TestEnvGuard::set("KIO_TEST_QUERY_EMBED_TRACE", &trace);
+    let root = PrivateTempDir::new();
     let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("kio");
     if !config.exists() {
         create_private_test_directory(&config);
     }
     let path = config.join("tools.toml");
+    let embedding_status = || {
+        let response = crate::execute(
+            &context(root.path()),
+            CommandRequest::Adapter(crate::commands::AdapterArgs {
+                command: Some(crate::commands::AdapterCommand::Status),
+            }),
+        )
+        .unwrap();
+        let ResponseBody::Adapter(crate::response::adapter::AdapterResponse::Status(status)) =
+            response.body
+        else {
+            panic!("expected adapter status");
+        };
+        status
+            .adapters
+            .into_iter()
+            .find(|adapter| adapter.role == "embedding")
+            .unwrap()
+    };
+
     // Explicitly selected built-in online profile, invalid replacement target.
     private_bytes(
         &path,
         b"[embedding.gemini_embedding_2]\nurl = 'http://127.0.0.1:1'\n",
     );
-    let error = crate::execute(&context(root.path()), index(true)).unwrap_err();
-    assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
-    assert!(!trace.exists());
+    assert_eq!(
+        embedding_status().hold_reason.as_deref(),
+        Some("KIO-E-CONFIG-SCHEMA-001")
+    );
+    let control = ControlHandle::default();
+    let settings = crate::settings::adapter_runtime_settings_from_user_config(&control).unwrap();
+    let error = settings.resolve_role_api_key("embedding").unwrap_err();
+    assert_eq!(
+        crate::object_persistence::adapter_to_kio(error).error_code(),
+        "KIO-E-CONFIG-SCHEMA-001"
+    );
     remove_fixture_file(&path, &fs::read(&path).unwrap());
 
     // Real credential consumer rechecks its retained declaration against the
@@ -447,26 +470,18 @@ fn selected_adapter_profile_and_credential_stay_strict() {
     let text = format!("{error:?} {error}");
     assert!(text.contains(kio_adapter::tool_lock::TOOLS_PRIVATE_CREDENTIAL_ERROR));
     assert!(!text.contains(CANARY));
-    assert!(!trace.exists());
-    let error = crate::execute(
-        &context(root.path()),
-        CommandRequest::Adapter(crate::commands::AdapterArgs {
-            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
-        }),
-    )
-    .unwrap_err();
-    // The bounded metadata reader rejects this hardlink before plaintext
-    // classification. The retained credential consumer above still proves
-    // the dedicated private-credential check at actual key use.
-    assert_eq!(error.error_code(), "KIO-E-STORE-CORRUPT-001");
-    assert!(!error.to_error_json().to_string().contains(CANARY));
-    assert!(!trace.exists());
+    // Status also reports the bounded metadata reader's hardlink rejection.
+    let status = embedding_status();
+    assert_eq!(
+        status.hold_reason.as_deref(),
+        Some("KIO-E-STORE-CORRUPT-001")
+    );
+    assert!(!serde_json::to_string(&status).unwrap().contains(CANARY));
 
     // The HTTPS dependency consumer must still refuse a changed active CA.
 
     let ca = root.path().join("source.pem");
     private_bytes(&ca, PEM.as_bytes());
-    let control = ControlHandle::default();
     let trust = crate::trust::directory_path(&control);
     let record = crate::trust::register(&trust, &ca, false, None, &control).unwrap();
     let mut record = serde_json::to_value(record).unwrap();
@@ -734,6 +749,7 @@ fn configured_https_ca_failure_does_not_block_no_work_index_or_text() {
     )
     .unwrap();
     let before = tree(&trust);
+    crate::external_send::set(&control, true).unwrap();
     // Ordinary index mode, with no new content or OCR work, rather than the
     // explicit --offline bypass. Declaring a HTTPS role is not a selected send.
     let request = CommandRequest::Index(IndexArgs {
@@ -761,14 +777,17 @@ fn configured_https_ca_failure_does_not_block_no_work_index_or_text() {
         before,
         "local no-work commands changed CA state"
     );
-    // Explicit authorization consumes the selected HTTPS dependency strictly.
-    let error = crate::execute(
-        &context(root.path()),
-        CommandRequest::Adapter(crate::commands::AdapterArgs {
-            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
-        }),
-    )
-    .unwrap_err();
+    // Actual endpoint construction verifies the CA snapshot bytes.
+    let mut settings =
+        crate::settings::adapter_runtime_settings_for_roles(&control, &["markdown"]).unwrap();
+    settings.managed_local_trust = Some(std::sync::Arc::new(
+        crate::trust::RuntimeTrustProvider::new(control),
+    ));
+    let url = settings.declared_adapter("markdown").unwrap().url.unwrap();
+    let error = match settings.local_endpoint("markdown", &url) {
+        Err(error) => crate::object_persistence::adapter_to_kio(error),
+        Ok(_) => panic!("changed CA must prevent HTTPS endpoint construction"),
+    };
     assert_eq!(error.error_code(), "KIO-E-LOCAL-TRUST-CHANGED-001");
     assert_eq!(tree(&trust), before);
 }

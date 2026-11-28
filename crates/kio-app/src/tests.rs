@@ -1062,31 +1062,22 @@ fn embedding_tool_lock_labels_cover_every_execution_mode() {
 }
 
 #[test]
-fn offline_keeps_local_embedding_modes_eligible_and_blocks_external_mode() {
+fn offline_allows_embedding_libraries_but_blocks_api_transports() {
     use kio_adapter::types::ExecutionMode;
 
     for mode in [
         ExecutionMode::DeterministicLibrary,
         ExecutionMode::NativeLibrary,
-        ExecutionMode::OfflineApi,
     ] {
         assert!(
             crate::embedding::admission::embedding_mode_transport_allowed(mode, true),
             "docs07 §3 permits local mode {mode:?} during offline invocation",
         );
     }
-    assert!(
-        !crate::embedding::admission::embedding_mode_transport_allowed(
-            ExecutionMode::OnlineApi,
-            true,
-        )
-    );
-    assert!(
-        crate::embedding::admission::embedding_mode_transport_allowed(
-            ExecutionMode::OnlineApi,
-            false,
-        )
-    );
+    for mode in [ExecutionMode::OfflineApi, ExecutionMode::OnlineApi] {
+        assert!(!crate::embedding::admission::embedding_mode_transport_allowed(mode, true));
+        assert!(crate::embedding::admission::embedding_mode_transport_allowed(mode, false));
+    }
 }
 
 #[test]

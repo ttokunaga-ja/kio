@@ -538,7 +538,7 @@ fn pc6_auto_final_revoke_before_attempt_falls_back_to_text_without_ledger_mutati
         String::from_utf8_lossy(&revoke.stderr)
     );
     let revoked: Value = serde_json::from_slice(&revoke.stdout).unwrap();
-    assert_eq!(revoked["status"], "revoked", "{revoked}");
+    assert_eq!(revoked["external_send"], "off", "{revoked}");
     fs::write(&release, b"release").unwrap();
 
     let output = child.wait_with_output().unwrap();

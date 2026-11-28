@@ -1687,6 +1687,9 @@ fn ct4_timetravel_011_historical_reindex_rejects_config_drift_without_mutation()
         ],
     );
     assert!(!results(&selected_search).is_empty());
+    // The synthetic HEAD has no replica projection. Restore the published
+    // HEAD after checking for mutation, then verify its existing projection.
+    fs::write(dir.path().join(".kio/HEAD"), format!("{c2}\n")).unwrap();
     let nonselected_search = json_success(
         &dir,
         &[
