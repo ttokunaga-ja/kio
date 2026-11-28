@@ -519,11 +519,7 @@ pub(crate) fn user_config_toml_path(control: &ControlHandle) -> PathBuf {
     // R12-6 / R13-6: empty/relative `XDG_CONFIG_HOME` or `HOME` are invalid. The
     // `ensure_device_dirs_resolvable` startup guard rejects the no-absolute-base
     // case loudly, so the relative last resort is never reached in practice.
-    if let Some(path) = kio_core::xdg::xdg_dir("XDG_CONFIG_HOME") {
-        return path.join("kio/config.toml");
-    }
-    kio_core::xdg::home_dir_with_control(control)
-        .map(|home| home.join(".config/kio/config.toml"))
+    kio_core::xdg::device_config_path(control)
         .unwrap_or_else(|| PathBuf::from(".config/kio/config.toml"))
 }
 

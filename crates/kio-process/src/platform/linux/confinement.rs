@@ -13,8 +13,8 @@ pub(crate) const RENDER_PHYSICAL_MEMORY_BYTES: u64 = 0;
 
 #[derive(Debug, Clone)]
 pub(crate) struct NativeRenderSandbox {
-    pub(super) program: PathBuf,
-    pub(super) scratch: PathBuf,
+    pub(crate) program: PathBuf,
+    pub(crate) scratch: PathBuf,
     pub(super) runtime_mounts: Vec<(PathBuf, PathBuf)>,
     pub(super) masked_runtime_source: Option<PathBuf>,
     masked_runtime_directories: Vec<PathBuf>,
@@ -64,7 +64,23 @@ impl NativeRenderSandbox {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        super::confinement_cgroup::run(self, args, environment, options, start)
+        super::confinement_cgroup::run(self, args, environment, options, start, true)
+    }
+
+    pub(crate) const LAUNCHER_DIAGNOSTIC: &str = "bwrap: ";
+
+    pub(crate) fn probe_launcher(
+        &self,
+        options: BoundedProcessOptions,
+        start: RendererStart<'_>,
+    ) -> Option<BoundedProcessOutput> {
+        let mut probe = self.clone();
+        let program = std::fs::canonicalize("/usr/bin/true").ok()?;
+        probe
+            .runtime_mounts
+            .push((program.clone(), program.clone()));
+        probe.program = program;
+        probe.run::<_, &str>([], &[], options, start).ok()
     }
 
     pub(super) fn linux_command<I, S>(&self, args: I) -> Command

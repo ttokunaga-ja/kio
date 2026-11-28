@@ -494,6 +494,15 @@ pub(crate) fn write_private_uno_catalog(
         })?;
     Ok(Some(destination))
 }
+#[cfg(debug_assertions)]
+pub(crate) fn office_isolation_fault(
+    selector: &str,
+) -> Option<kio_process::confinement::ConfinementError> {
+    (selector == "startup").then_some(
+        kio_process::confinement::ConfinementError::BackendUnavailable("test Seatbelt backend"),
+    )
+}
+
 /// Create an exclusively allocated, owner-private scratch directory.
 /// Use the short canonical parent required by LibreOffice Unix-domain sockets.
 pub(crate) fn private_temp_dir() -> Result<TempDir> {

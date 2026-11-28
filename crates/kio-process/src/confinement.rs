@@ -56,6 +56,10 @@ pub enum ConfinementError {
     Runtime(PathBuf),
     #[error("required renderer confinement backend is unavailable: {0}")]
     BackendUnavailable(&'static str),
+    #[error("could not establish renderer access isolation: {0}")]
+    AccessSetup(#[source] std::io::Error),
+    #[error("could not establish renderer confinement: {0}")]
+    Setup(#[source] std::io::Error),
     #[error("could not create renderer confinement profile: {0}")]
     Profile(#[source] std::io::Error),
     #[error("could not configure renderer resource limits: {0}")]
@@ -154,8 +158,8 @@ impl RenderSandbox {
 #[derive(Clone, Copy)]
 pub(crate) struct RendererStart<'a> {
     pub(crate) deadline: Instant,
-    budget: Duration,
-    verify: &'a dyn Fn() -> std::io::Result<()>,
+    pub(crate) budget: Duration,
+    pub(crate) verify: &'a dyn Fn() -> std::io::Result<()>,
 }
 
 impl RendererStart<'_> {

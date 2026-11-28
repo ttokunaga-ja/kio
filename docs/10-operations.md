@@ -1040,6 +1040,16 @@ Office renderer の対応 Linux desktop 条件、不足する機構の診断と�
 [07 §5.1](07-adapter-spec.md#51-prepare) を正本とする。隔離不能を未導入と表示せず、
 既存のローカル検索・抽出まで停止しない。
 
+Linux・macOS で隔離を構成できない場合に Office 変換を許すには、端末の
+`$XDG_CONFIG_HOME/kio/config.toml`（未設定時は `$HOME/.config/kio/config.toml`）に次を設定する。
+
+```toml
+[office]
+allow_unisolated_conversion = true
+```
+
+隔離なしで起動すると警告が表示される。このとき renderer は OS ユーザーの権限でファイルやネットワークにアクセスできる。
+
 ## 9.1 Incremental Markdownize (要件)
 
 ファイルが更新された場合、Markdownize (OCR を含む) Adapter には **新 raw だけでなく、旧 raw + 旧 normalized Markdown + 変更ヒント** をセットで渡し、変更が軽微なら Adapter が部分更新を返す方式を採用する。MVP〜v1 のプロダクト要件として確定する。

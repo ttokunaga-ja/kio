@@ -37,6 +37,14 @@ fn xdg_dir_from(value: Option<OsString>) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+/// Absolute path to the OS user's device configuration.
+#[must_use]
+pub fn device_config_path(control: &ControlHandle) -> Option<PathBuf> {
+    xdg_dir("XDG_CONFIG_HOME")
+        .or_else(|| home_dir_with_control(control).map(|home| home.join(".config")))
+        .map(|base| base.join("kio/config.toml"))
+}
+
 /// R13-6: the `$HOME`-based fallback base dir, honoring the same absolute-path
 /// rule `xdg_dir` applies to `XDG_*`. R12-6 closed the XDG side; the `$HOME`
 /// fallback at every call site still passed a raw `var_os("HOME")` into

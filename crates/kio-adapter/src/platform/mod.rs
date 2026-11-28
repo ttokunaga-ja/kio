@@ -46,8 +46,8 @@ pub(crate) use windows::office::DEFAULT_OFFICE_CONVERTER_PROGRAM;
 
 #[cfg(all(debug_assertions, target_os = "linux"))]
 pub(crate) use linux::office::office_isolation_fault;
-#[cfg(all(debug_assertions, any(windows, target_os = "macos")))]
-pub(crate) use signed_runtime::office_isolation_fault;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+pub(crate) use macos::office::office_isolation_fault;
 #[cfg(any(windows, target_os = "macos"))]
 #[path = "../office_runtime_identity/signed_runtime.rs"]
 mod signed_runtime;
@@ -73,3 +73,8 @@ pub(crate) use office_links::macos_runtime_link_target;
 pub(crate) use unix::office_fs::office_package_launch_roots;
 #[cfg(windows)]
 pub(crate) use windows::office::office_package_launch_roots;
+
+#[cfg(unix)]
+pub(crate) use unix::office_isolation::OfficeIsolationPolicy;
+#[cfg(windows)]
+pub(crate) use windows::office_isolation::OfficeIsolationPolicy;
