@@ -1652,7 +1652,7 @@ fn ct4_timetravel_011_historical_reindex_rejects_config_drift_without_mutation()
     let dir = canonical_tempdir();
     init(&dir);
     kio(&dir, &["ledger", "init"], None).assert().success();
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
     fs::write(
         dir.path().join("history.md"),
         "# Historical selected\n\nhistoricalselectedmarker belongs only to C1. This paragraph is deliberately long enough to produce a stable historical search result.\n",

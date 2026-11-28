@@ -1,4 +1,3 @@
-use crate::approvals;
 use crate::eg2::{EmbeddingInput, EmbeddingSession, EngineSlot, WorkerError};
 use crate::egress::persistent_network_allowed_for;
 use crate::embedding::admission::EMBEDDING_ADAPTER_KIND;
@@ -9,6 +8,7 @@ use crate::embedding::admission::embedding_is_deterministic;
 use crate::embedding::admission::embedding_text_reservation;
 use crate::embedding::admission::embedding_transport_allowed;
 use crate::embedding::admission::query_embedding_send_lane;
+use crate::external_send;
 use crate::invocation::Invocation;
 use crate::ledger_access::TASK_SYNC_EFFECTIVE_TIMEOUT_SECONDS;
 use crate::ledger_access::budget_cap_config;
@@ -79,6 +79,11 @@ pub(crate) fn run_embedding_adapter(
     idempotency_token: Option<String>,
     control: &ControlHandle,
 ) -> std::result::Result<EmbeddingCompleted, EmbeddingRunFailure> {
+    let _lease = if execution.is_online() {
+        Some(external_send::dispatch_lease(control).map_err(EmbeddingRunFailure::BeforeDispatch)?)
+    } else {
+        None
+    };
     run_embedding_adapter_unclassified(
         adapter_settings,
         execution,
@@ -377,8 +382,8 @@ pub(crate) fn compute_query_embedding_page1(
     // claim/reservation/send/settlement outcomes remain the normal fresh-page-1
     // metered path.
     // Select one currently-authorized scope deterministically, then retain its
-    // writer lease for current scope policy and scoped grants. Cross-scope
-    // device endpoint revocation is serialized separately by the shared grant
+    // writer lease for current scope policy. Cross-scope
+    // state changes are serialized separately by the shared dispatch
     // lease held at the physical local send boundary.
     let mut candidates = exec_scopes
         .iter()
@@ -394,7 +399,7 @@ pub(crate) fn compute_query_embedding_page1(
         if persistent_network_allowed_for(
             adapter_settings,
             repo,
-            approvals::AdapterRole::Embedding,
+            external_send::AdapterRole::Embedding,
             tool_id,
             &profile.profile_hash,
         )? {
@@ -412,7 +417,7 @@ pub(crate) fn compute_query_embedding_page1(
     if !persistent_network_allowed_for(
         adapter_settings,
         authorizing_repo,
-        approvals::AdapterRole::Embedding,
+        external_send::AdapterRole::Embedding,
         tool_id,
         &profile.profile_hash,
     )? {
@@ -893,8 +898,8 @@ pub(crate) fn local_max_attempts(execution: EmbeddingExecution) -> u32 {
     if !execution.uses_endpoint() { 3 } else { 5 }
 }
 
-/// Exact selected input requirement for the final retained-grant evaluation.
-/// The lease helper validates current grants; this value is not a cached grant.
+/// Scope and input requirement for the final loopback admission.
+/// The lease helper validates the current recipient and device permission.
 pub(crate) struct LocalSendAuthority<'a> {
     pub(crate) repo: &'a Repository,
     pub(crate) requires_secret: bool,
@@ -919,22 +924,15 @@ pub(crate) fn run_local_embedding_adapter(
         })?;
         let profile = declared_embedding_profile(settings, execution)
             .map_err(LocalEmbeddingRunFailure::Admission)?;
-        Some(
-            approvals::endpoint_dispatch_lease(
-                settings,
-                authority.repo,
-                approvals::AdapterRole::Embedding,
-                &profile.tool_id,
-                &profile.profile_hash,
-                authority.requires_secret,
-            )
-            .map_err(LocalEmbeddingRunFailure::Admission)?
-            .ok_or_else(|| {
-                LocalEmbeddingRunFailure::Admission(kio_core::KioError::invalid_usage(
-                    "loopback embedding dispatch has no endpoint grant lease",
-                ))
-            })?,
+        external_send::endpoint_dispatch_lease(
+            settings,
+            authority.repo,
+            external_send::AdapterRole::Embedding,
+            &profile.tool_id,
+            &profile.profile_hash,
+            authority.requires_secret,
         )
+        .map_err(LocalEmbeddingRunFailure::Admission)?
     } else {
         None
     };

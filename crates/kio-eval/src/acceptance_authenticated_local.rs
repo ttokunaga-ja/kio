@@ -171,9 +171,9 @@ pub fn run_ocr(options: &AuthenticatedLocalOptions) -> Result<AcceptanceReceipt,
         &binary,
         &private,
         &scope,
-        &["adapter", "approve", OCR_TOOL, "--yes"],
+        &["adapter", "external-send", "on"],
     )?;
-    let indexed = json(&binary, &private, &scope, &["index", "--online"])?;
+    let indexed = json(&binary, &private, &scope, &["index"])?;
     if indexed.pointer("/status").and_then(Value::as_str) != Some("indexed") {
         return Err(invalid("OCR phase did not complete an index operation"));
     }
@@ -192,12 +192,17 @@ pub fn run_ocr(options: &AuthenticatedLocalOptions) -> Result<AcceptanceReceipt,
     require_results(&searchable, "OCR text search")?;
 
     let normalized_ocr = verify_ocr_units(&scope)?;
-    let revoked = json(&binary, &private, &scope, &["adapter", "revoke", OCR_TOOL])?;
-    if revoked.get("status").and_then(Value::as_str) != Some("revoked") {
-        return Err(invalid("OCR grant revocation did not take effect"));
+    let revoked = json(
+        &binary,
+        &private,
+        &scope,
+        &["adapter", "external-send", "off"],
+    )?;
+    if revoked.get("external_send").and_then(Value::as_str) != Some("off") {
+        return Err(invalid("External-send OFF did not take effect"));
     }
     if verify_ocr_units(&scope)? != normalized_ocr {
-        return Err(invalid("OCR grant revocation changed normalized objects"));
+        return Err(invalid("External-send OFF changed normalized objects"));
     }
     ensure_ledger_zero(&private)?;
     if sha256_regular_file(&binary, MAX_BINARY_BYTES)? != options.expected.candidate.binary_sha256

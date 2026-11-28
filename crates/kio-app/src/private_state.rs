@@ -69,29 +69,6 @@ pub(crate) fn open_existing_shared(
     Ok(Some(PrivateState { directory, lock }))
 }
 
-pub(crate) fn open_or_create(
-    path: &Path,
-    external_base: &Path,
-    lock_bytes: &[u8],
-    control: &ControlHandle,
-) -> Result<PrivateState> {
-    let (root, suffix) =
-        private_boundary(path, external_base, true, control)?.ok_or_else(|| {
-            KioError::invalid_usage("private state external directory is unavailable")
-        })?;
-    let (directory, created) = retained_private_directory(root, &suffix, true)?
-        .ok_or_else(|| KioError::invalid_usage("private state creation returned no directory"))?;
-    // The lock leaf is initialized only with a newly created store. An
-    // existing store with a missing/unsafe lock is corrupt rather than a
-    // permission-repair opportunity.
-    let lock = if created {
-        acquire_lock(&directory, lock_bytes)?
-    } else {
-        acquire_existing_lock(&directory, lock_bytes)?
-    };
-    Ok(PrivateState { directory, lock })
-}
-
 /// Consume the retained external root once. Its diagnostic path is never
 /// resolved again while traversing or creating the Kio-owned suffix.
 fn retained_private_directory(
@@ -210,16 +187,7 @@ fn acquire_existing_lock(directory: &StoreDirectory, lock_bytes: &[u8]) -> Resul
     let leaf = Path::new(".lock");
     // Existing-only callers (runtime admission and lifecycle mutation) never
     // repair a missing lock leaf. A registered store creates it once through
-    // `open_or_create`; disappearance is a tamper/corruption error.
-    directory.ensure_owner_private(leaf)?;
-    lock_checked(directory, lock_bytes, false)
-}
-
-fn acquire_lock(directory: &StoreDirectory, lock_bytes: &[u8]) -> Result<File> {
-    let leaf = Path::new(".lock");
-    if directory.read_optional(leaf, 256)?.is_none() {
-        let _ = directory.write_atomic(leaf, lock_bytes, Publication::CreateOnly);
-    }
+    // `create_initialized`; disappearance is a tamper/corruption error.
     directory.ensure_owner_private(leaf)?;
     lock_checked(directory, lock_bytes, false)
 }
@@ -388,7 +356,8 @@ mod tests {
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o777)).unwrap();
         let path = root.path().join("state");
         let control = ControlHandle::default();
-        let state = super::open_or_create(&path, root.path(), b"st01-lock", &control).unwrap();
+        let state =
+            create_initialized(&path, root.path(), b"st01-lock", |_| Ok(()), &control).unwrap();
         assert_eq!(
             fs::metadata(root.path()).unwrap().permissions().mode() & 0o777,
             0o777
@@ -424,8 +393,14 @@ mod tests {
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
-            super::open_or_create(&path, root.path(), b"st01-lock", &ControlHandle::default())
-                .is_err()
+            create_initialized(
+                &path,
+                root.path(),
+                b"st01-lock",
+                |_| Ok(()),
+                &ControlHandle::default()
+            )
+            .is_err()
         );
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -472,7 +447,9 @@ mod tests {
         fs::create_dir(&victim).unwrap();
         let diverted = alias.join("diverted");
         symlink(&victim, &diverted).unwrap();
-        assert!(super::open_or_create(&diverted, &alias, b"alias-lock", &control).is_err());
+        assert!(
+            create_initialized(&diverted, &alias, b"alias-lock", |_| Ok(()), &control).is_err()
+        );
         assert!(fs::read_dir(&victim).unwrap().next().is_none());
     }
 
@@ -607,10 +584,11 @@ mod tests {
         let handle = File::open(root.path()).unwrap();
         let inherited = inherited_path(&handle, "state");
 
-        let state = super::open_or_create(
+        let state = create_initialized(
             &inherited,
             Path::new(&format!("/dev/fd/{}", handle.as_raw_fd())),
             b"lock",
+            |_| Ok(()),
             &ControlHandle::default(),
         )
         .unwrap();
@@ -636,10 +614,11 @@ mod tests {
         let external_base = PathBuf::from(format!("/dev/fd/{}", handle.as_raw_fd()));
         let malformed = PathBuf::from(format!("{}/./state", external_base.display()));
         assert!(
-            super::open_or_create(
+            create_initialized(
                 &malformed,
                 &external_base,
                 b"lock",
+                |_| Ok(()),
                 &ControlHandle::default(),
             )
             .is_err()

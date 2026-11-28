@@ -77,7 +77,7 @@ fn octet_xml_and_html_index_offline_and_search() {
     // The whole point: index must SUCCEED (no KIO-E-INDEX-PARTIAL-001, no
     // contract_violation task) for markup-bearing sniffed text.
     let index = json_success(&dir, &["index", "--yes"]);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
     assert_eq!(index["failed_files"], 0, "{index}");
 
     assert_search_hit(&dir, "quartzledger", "record-037.xml");

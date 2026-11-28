@@ -125,41 +125,18 @@ pub fn run_a04(options: &PolicyOptions) -> Result<AcceptanceReceipt, AcceptanceE
         "historical after ignore removal",
     )?;
 
-    let initial = adapter_status(&options.binary, &device, &child)?;
-    require_no_active(&initial, "initial adapter status")?;
-    let approved = command_json(
+    require_external_send(&adapter_status(&options.binary, &device, &child)?, "off")?;
+    let enabled = command_json(
         &options.binary,
         &device,
         &child,
-        &["--json", "adapter", "approve", TOOL_ID, "--yes"],
+        &["--json", "adapter", "external-send", "on"],
     )?;
-    require_status(&approved, "approved", "network approve")?;
-    require_permitted(
-        &adapter_status(&options.binary, &device, &child)?,
-        "network approval status",
-    )?;
+    require_external_send(&enabled, "on")?;
+    require_external_send(&adapter_status(&options.binary, &device, &child)?, "on")?;
 
-    let secret_approved = command_json(
-        &options.binary,
-        &device,
-        &child,
-        &[
-            "--json",
-            "adapter",
-            "approve",
-            TOOL_ID,
-            "--yes",
-            "--send-secrets",
-        ],
-    )?;
-    require_status(&secret_approved, "approved", "secret approval")?;
-    require_paired_grants(&adapter_status(&options.binary, &device, &child)?)?;
-    // This lane holds no secret material and makes no network/provider call;
-    // paired grant metadata is the maximum secret assertion it can establish.
-
-    // Copy all portable scope state while active. The clone and a renamed
-    // original must fail their explicit approval attempt at the exact native
-    // authority boundary; errors are never swallowed as a pass.
+    // Even with ordinary sending enabled, a clone or moved root cannot establish
+    // scope-bound secret consent. This acceptance lane does not send any content.
     let clone = device.join("clone");
     fs::create_dir_all(&clone).map_err(io)?;
     fs::copy(
@@ -172,7 +149,7 @@ pub fn run_a04(options: &PolicyOptions) -> Result<AcceptanceReceipt, AcceptanceE
         &options.binary,
         &device,
         &clone,
-        &["--json", "adapter", "approve", TOOL_ID, "--yes"],
+        &["--json", "adapter", "secrets", "--send-secrets", TOOL_ID],
         MANAGEMENT_AUTHORITY_ERROR,
         "cloned scope approval",
     )?;
@@ -182,7 +159,7 @@ pub fn run_a04(options: &PolicyOptions) -> Result<AcceptanceReceipt, AcceptanceE
         &options.binary,
         &device,
         &moved,
-        &["--json", "adapter", "approve", TOOL_ID, "--yes"],
+        &["--json", "adapter", "secrets", "--send-secrets", TOOL_ID],
         MANAGEMENT_AUTHORITY_ERROR,
         "moved scope approval",
     )?;
@@ -192,13 +169,10 @@ pub fn run_a04(options: &PolicyOptions) -> Result<AcceptanceReceipt, AcceptanceE
         &options.binary,
         &device,
         &child,
-        &["--json", "adapter", "revoke", TOOL_ID],
+        &["--json", "adapter", "external-send", "off"],
     )?;
-    require_status(&revoked, "revoked", "adapter revoke")?;
-    require_no_active(
-        &adapter_status(&options.binary, &device, &child)?,
-        "revoked adapter status",
-    )?;
+    require_external_send(&revoked, "off")?;
+    require_external_send(&adapter_status(&options.binary, &device, &child)?, "off")?;
     if sha256_regular_file(&sentinel, MAX_FIXTURE_BYTES)? != sentinel_hash {
         return Err(failure("outside sentinel changed during policy acceptance"));
     }
@@ -250,12 +224,7 @@ fn search_args(history: bool) -> Vec<&'static str> {
 }
 
 fn adapter_status(binary: &Path, device: &Path, cwd: &Path) -> Result<Value, AcceptanceError> {
-    command_json(
-        binary,
-        device,
-        cwd,
-        &["--json", "adapter", "status", TOOL_ID],
-    )
+    command_json(binary, device, cwd, &["--json", "adapter", "status"])
 }
 
 struct CommandResult {
@@ -373,79 +342,13 @@ fn assert_hidden(value: &Value, context: &str) -> Result<(), AcceptanceError> {
     }
 }
 
-fn require_status(value: &Value, expected: &str, context: &str) -> Result<(), AcceptanceError> {
-    if value.get("status").and_then(Value::as_str) == Some(expected) {
+fn require_external_send(value: &Value, expected: &str) -> Result<(), AcceptanceError> {
+    if value.get("external_send").and_then(Value::as_str) == Some(expected) {
         Ok(())
     } else {
         Err(failure(format!(
-            "{context} did not return status={expected}"
+            "adapter did not report external_send={expected}"
         )))
-    }
-}
-
-fn require_no_active(value: &Value, context: &str) -> Result<(), AcceptanceError> {
-    let count = value
-        .get("grants")
-        .and_then(Value::as_array)
-        .map_or(0, |rows| {
-            rows.iter()
-                .filter(|row| row.get("state").and_then(Value::as_str) == Some("active"))
-                .count()
-        });
-    if count == 0 {
-        Ok(())
-    } else {
-        Err(failure(format!("{context} exposed {count} active grants")))
-    }
-}
-
-fn require_permitted(value: &Value, context: &str) -> Result<(), AcceptanceError> {
-    let permitted = value
-        .get("effective")
-        .and_then(Value::as_array)
-        .is_some_and(|rows| {
-            rows.iter()
-                .any(|row| row.get("permitted").and_then(Value::as_bool) == Some(true))
-        });
-    if permitted {
-        Ok(())
-    } else {
-        Err(failure(format!("{context} has no permitted grant")))
-    }
-}
-
-fn require_paired_grants(value: &Value) -> Result<(), AcceptanceError> {
-    let grants = value
-        .get("grants")
-        .and_then(Value::as_array)
-        .ok_or_else(|| failure("adapter status has no grants array"))?;
-    // A second approval with --send-secrets terminally revokes the preceding
-    // network-only record.  Match the active pair by approval_id instead of
-    // selecting the first historical network record in status output.
-    let paired = grants
-        .iter()
-        .filter(|network| {
-            network.get("state").and_then(Value::as_str) == Some("active")
-                && network
-                    .pointer("/binding/operation")
-                    .and_then(Value::as_str)
-                    == Some("network")
-        })
-        .any(|network| {
-            let approval_id = network.get("approval_id");
-            grants.iter().any(|secret| {
-                secret.get("state").and_then(Value::as_str) == Some("active")
-                    && secret.pointer("/binding/operation").and_then(Value::as_str)
-                        == Some("send_secrets")
-                    && secret.get("approval_id") == approval_id
-            })
-        });
-    if paired {
-        Ok(())
-    } else {
-        Err(failure(
-            "status did not prove paired active network and secret grants",
-        ))
     }
 }
 

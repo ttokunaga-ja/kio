@@ -108,7 +108,6 @@ pub(crate) fn run_snapshot_create(
         ScanPreviewRequest {
             scope_path: repo.root().display().to_string(),
             include_raw_hashes: false,
-            require_network_approval: false,
         },
     )
     .map_err(pipeline_to_kio)?;
@@ -980,7 +979,6 @@ fn observe_scheduled_auto(
         ScanPreviewRequest {
             scope_path: repo.canonical_root().display().to_string(),
             include_raw_hashes: true,
-            require_network_approval: false,
         },
         &[],
     )

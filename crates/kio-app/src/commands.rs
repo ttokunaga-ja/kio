@@ -180,7 +180,6 @@ pub struct IndexArgs {
     pub max_total_bytes: Option<u64>,
     pub preview: bool,
     pub yes: bool,
-    pub online: bool,
     pub offline: bool,
     pub realtime: bool,
     pub batch: bool,
@@ -202,7 +201,6 @@ pub enum BatchCommand {
 pub struct ResumeArgs {
     pub recheck_budget: bool,
     pub override_budget: bool,
-    pub online: bool,
     pub offline: bool,
     pub realtime: bool,
     pub batch: bool,
@@ -214,7 +212,6 @@ pub struct RetryArgs {
     /// Explicitly authorize one fresh send after a prior sync result was unknown.
     pub resend_unknown: Option<String>,
     pub yes: bool,
-    pub online: bool,
     pub offline: bool,
     pub realtime: bool,
     pub batch: bool,
@@ -233,36 +230,11 @@ pub struct AdapterArgs {
 
 #[derive(Debug, Clone)]
 pub enum AdapterCommand {
-    Approve(ApproveArgs),
-    Revoke(RevokeArgs),
-    Status(AdapterStatusArgs),
+    ExternalSend(bool),
+    Secrets(String),
+    Status,
     /// Device-local offline peer trust lifecycle. This never reads a scope.
     Trust(TrustCommand),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AdapterTarget {
-    Tool(String),
-    All,
-}
-
-#[derive(Debug, Clone)]
-pub struct ApproveArgs {
-    pub target: AdapterTarget,
-    pub preview: bool,
-    pub yes: bool,
-    pub resume: Option<String>,
-    pub send_secrets: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct RevokeArgs {
-    pub target: AdapterTarget,
-}
-
-#[derive(Debug, Clone)]
-pub struct AdapterStatusArgs {
-    pub tool_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -374,7 +346,6 @@ pub struct RepairCancelChildInitializationArgs {
 #[derive(Debug, Clone)]
 pub struct RepairRebuildDbArgs {
     pub resource_tier: ResourceTier,
-    pub online: bool,
     pub offline: bool,
     pub realtime: bool,
     pub batch: bool,
@@ -397,7 +368,6 @@ pub struct ReindexArgs {
     pub regenerate: bool,
     pub at: Option<String>,
     pub yes: bool,
-    pub online: bool,
     pub offline: bool,
     pub realtime: bool,
     pub batch: bool,
@@ -427,7 +397,6 @@ pub struct SearchArgs {
     pub limit: u64,
     pub offset: Option<u64>,
     pub cursor: Option<String>,
-    pub online: bool,
     pub offline: bool,
 }
 

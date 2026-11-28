@@ -157,7 +157,7 @@ fn index(context: &AppContext) {
             max_total_bytes: None,
             preview: false,
             yes: true,
-            online: false,
+
             offline: true,
             realtime: false,
             batch: false,
@@ -172,7 +172,7 @@ fn rebuild(context: &AppContext) {
         CommandRequest::Repair(RepairArgs {
             operation: RepairOperation::RebuildDb(RepairRebuildDbArgs {
                 resource_tier: kio_core::error::ResourceTier::Standard,
-                online: false,
+
                 offline: true,
                 realtime: false,
                 batch: false,
@@ -576,7 +576,7 @@ fn batch_resume_repairs_interrupted_replica_publication_without_embedding_work()
                 command: Some(BatchCommand::Resume(ResumeArgs {
                     recheck_budget: false,
                     override_budget: false,
-                    online: false,
+
                     offline: true,
                     realtime: false,
                     batch: false,
@@ -665,7 +665,7 @@ fn new_chunk_associations_with_cached_contexts_complete_without_execution() {
                 max_total_bytes: None,
                 preview: false,
                 yes: true,
-                online: false,
+
                 offline: true,
                 realtime: false,
                 batch: false,
@@ -1539,19 +1539,17 @@ fn persisted_embedding_consent_requires_the_exact_builtin_identity() {
         );
         if !exempt {
             assert!(
-                !approvals::allowed(
+                !crate::external_send::secrets_allowed(
                     adapter_settings,
                     &repo,
-                    approvals::AdapterRole::Embedding,
+                    crate::external_send::AdapterRole::Embedding,
                     &persisted.tool_id,
                     &persisted.profile_hash,
-                    grants::GrantOperation::SendSecrets,
                 )
                 .unwrap()
             );
         }
         assert_eq!(fs::read(&lock_path).unwrap(), bytes);
-        assert!(repo.read_network_approvals().unwrap().is_empty());
     }
     for field in ["tool", "profile", "dimensions", "distance", "modality"] {
         let mut changed = builtin.clone();

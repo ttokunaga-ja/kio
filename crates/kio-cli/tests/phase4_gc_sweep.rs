@@ -1528,7 +1528,7 @@ fn active_marker_blocks_representative_writer_entrypoints_without_touching_marke
     for args in [
         &["index", "--offline", "--yes"][..],
         &["batch", "resume", "--offline"][..],
-        &["adapter", "revoke", "--all"][..],
+        &["adapter", "external-send", "off"][..],
         &["repair", "rebuild-db", "--offline"][..],
         &["reindex", "--regenerate", "--yes", "--offline"][..],
         &["purge", "document.md", "--reason", "other", "--yes"][..],

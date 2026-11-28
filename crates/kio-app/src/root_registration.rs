@@ -55,7 +55,6 @@ struct Journal {
 enum Phase {
     Prepared,
     Marked,
-    Revoked,
     Published,
     RegistryUpdated,
     Finishing,
@@ -461,12 +460,6 @@ fn execute(
         bytes = advance(&control, &nodes[0].binding, journal, Phase::Marked)?;
     }
     if journal.phase == Phase::Marked {
-        revoke_grants(&nodes, runtime_control)?;
-        bytes = advance(&control, &nodes[0].binding, journal, Phase::Revoked)?;
-    } else if journal.phase != Phase::Prepared {
-        revoke_grants(&nodes, runtime_control)?;
-    }
-    if journal.phase == Phase::Revoked {
         for n in &nodes {
             recheck_retired_children(std::slice::from_ref(n), runtime_control)?;
             publish_registration_record_in_session(
@@ -546,7 +539,6 @@ fn execute(
                     .iter()
                     .map(|node| node.retired_children.len())
                     .sum(),
-                grants_revoked: true,
             },
         )),
         completion: Completion::Complete,
@@ -610,33 +602,6 @@ fn validate_journal_plan(nodes: &[Node]) -> Result<()> {
             return Err(KioError::invalid_usage(
                 "root registration journal after record is not the allowed transition",
             ));
-        }
-    }
-    Ok(())
-}
-fn revoke_grants(nodes: &[Node], control: &ControlHandle) -> Result<()> {
-    if crate::grants::PrivateGrantStore::open_readonly(
-        &crate::approvals::store_path(control),
-        &crate::settings::data_home(control),
-        control,
-    )?
-    .is_some()
-    {
-        let mut grants = crate::grants::PrivateGrantStore::open_or_create(
-            &crate::approvals::store_path(control),
-            &crate::settings::data_home(control),
-            control,
-        )?;
-        for node in nodes {
-            grants.revoke(&node.before.scope_id, None, control.now_utc_seconds())?;
-            for (name, enrollment) in &node.retired_children {
-                grants.revoke_scope_instance(
-                    &enrollment.scope_id,
-                    &recorded_child_root(&node.before, name)?,
-                    &enrollment.directory_identity,
-                    control.now_utc_seconds(),
-                )?;
-            }
         }
     }
     Ok(())
@@ -994,7 +959,7 @@ fn validate_topology(nodes: &[JournalNode]) -> Result<()> {
         }
         // The records are checked against the live before/after record while
         // all scope locks are held. Require every enrolled child here so a
-        // canonical but incomplete journal cannot omit its grant revocation.
+        // canonical but incomplete journal cannot omit retirement of the old enrollment.
         for (name, grant) in &node.retired_children {
             if node.before.children.get(name) != Some(grant)
                 || node.after.children.contains_key(name)
@@ -1061,7 +1026,6 @@ fn preview(nodes: &[Node], op: Option<&str>) -> RootRegisterPreviewResponse {
         retired_children: retired,
         effects: [
             "rebind management path and directory identity for enrolled subtree",
-            "revoke device grants",
             "refresh registry registration as unindexed",
             "retire memberships of absent children",
             "detachment preserves descendant parent IDs and enrollment tokens but changes their root scope",
