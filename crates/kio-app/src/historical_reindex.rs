@@ -21,7 +21,6 @@ use crate::index::rebuild::Step3RebuildReport;
 use crate::index::rebuild::append_new_chunk_association;
 use crate::index::rebuild::authenticate_chunk_row;
 use crate::index::rebuild::is_rebuild_skippable_unit_error;
-use crate::index::rebuild::read_chunking_config;
 use crate::index::rebuild::skipped_disclosure;
 use crate::index::rebuild::unit_authorities_from_inputs;
 use crate::object_persistence::index_to_kio;
@@ -404,7 +403,7 @@ pub(super) fn run(
     // shallow, per-object, no-cache semantics as `search --at`.
     let snapshot = HistoryReader::new_with_store(repo.kio_dir(), repo.object_store())
         .snapshot(&selected_commit)?;
-    let config = read_chunking_config(repo)?;
+    let config = kio_index::chunking::default_chunking_config().map_err(index_to_kio)?;
     if config.chunking_config_hash != snapshot.tree.chunking_config_hash {
         return Err(KioError::invalid_usage(
             "historical reindex requires the current chunking configuration to match the selected tree",

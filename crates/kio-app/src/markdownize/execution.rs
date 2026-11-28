@@ -16,7 +16,6 @@ use crate::object_persistence::pipeline_to_kio;
 use crate::ocr_discovery::prepared_units_from_ocr_discovery;
 use crate::ocr_discovery::supports_ocr_from_scratch;
 use crate::scope_access::raw_ingest_is_purge_blocked;
-use crate::settings::effective_incremental_config;
 use crate::settings::effective_max_input_bytes;
 use crate::task_execution::ExecOutcome;
 use crate::task_execution::estimate_online_markdownize_cost;
@@ -1474,10 +1473,6 @@ fn try_online_incremental_markdownize(
         retry_kind: RetryErrorKind::InvalidInput,
         retry_after_ms: None,
     };
-    let incremental_config = effective_incremental_config(repo).map_err(|_| invalid())?;
-    if !incremental_config.enabled {
-        return Ok(None);
-    }
     let task_store = TaskStore::new_with_control(repo.kio_dir(), repo.control().clone());
     // The prior online instance for this path (its own resolved tool_profile_hash).
     let Some(previous) =
@@ -1507,13 +1502,11 @@ fn try_online_incremental_markdownize(
         raw_hash_only_changed: true,
         adapter_capabilities: resolved_profile.capability_flags.clone(),
         change_rate: mapping.change_rate,
-        threshold: incremental_config.threshold,
         consecutive_incremental_count: consecutive_online_incremental_count(
             &task_store,
             &task.input_path,
         )
         .map_err(|_| invalid())?,
-        max_consecutive_incremental: incremental_config.max_consecutive,
     });
     if decision.mode != MarkdownizeMode::Incremental {
         return Ok(None);

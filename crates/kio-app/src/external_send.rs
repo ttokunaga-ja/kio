@@ -61,7 +61,7 @@ fn configured_profile(
             ) {
                 Some(execution) => kio_adapter::local_ocr_markdownize::profile_for(execution),
                 None if online_markdown_configured(adapter_settings, repo.control()) => {
-                    crate::index::pipeline::online_markdownize_profile_for(repo)?
+                    crate::index::pipeline::online_markdownize_profile()
                 }
                 None => return Ok(None),
             };

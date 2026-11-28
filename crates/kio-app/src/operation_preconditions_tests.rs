@@ -124,7 +124,7 @@ fn initialize_ledger() {
 #[derive(Clone, Copy, Debug)]
 enum Unused {
     Tools,
-    RetiredAdapterConfig,
+    UnknownAdapterConfig,
     Trust,
 }
 
@@ -136,9 +136,9 @@ fn install_unused(dependency: Unused) -> (PathBuf, Vec<u8>) {
     }
     let (path, bytes) = match dependency {
         Unused::Tools => (config.join("tools.toml"), b"[embedding\n".to_vec()),
-        Unused::RetiredAdapterConfig => (
+        Unused::UnknownAdapterConfig => (
             config.join("config.toml"),
-            b"[adapter.policy.offline_api]\nca_pem_path = '/unused/retired.pem'\n".to_vec(),
+            b"[adapter.policy.offline_api]\nunknown_test_key = true\n".to_vec(),
         ),
         Unused::Trust => (
             crate::trust::directory_path(&control),
@@ -146,7 +146,7 @@ fn install_unused(dependency: Unused) -> (PathBuf, Vec<u8>) {
         ),
     };
     // Each fixture is installed separately: a tools failure must not mask a CA
-    // or retired-config regression. The existing valid local baseline is real.
+    // or unknown-config regression. The existing valid local baseline is real.
     private_bytes(&path, &bytes);
     (path, bytes)
 }
@@ -193,7 +193,7 @@ fn status_and_init_ignore_each_unused_adapter_dependency() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     initialize_ledger();
-    for dependency in [Unused::Tools, Unused::RetiredAdapterConfig, Unused::Trust] {
+    for dependency in [Unused::Tools, Unused::UnknownAdapterConfig, Unused::Trust] {
         let root = fixture();
         let (path, bytes) = install_unused(dependency);
         let output = local_result(root.path(), CommandRequest::Status);
@@ -224,7 +224,7 @@ fn offline_index_and_text_search_ignore_each_unused_adapter_dependency() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     initialize_ledger();
-    for dependency in [Unused::Tools, Unused::RetiredAdapterConfig, Unused::Trust] {
+    for dependency in [Unused::Tools, Unused::UnknownAdapterConfig, Unused::Trust] {
         let root = fixture();
         let (path, bytes) = install_unused(dependency);
         // A new input proves this run publishes content, rather than accepting a
@@ -666,7 +666,7 @@ fn online_embedding_ignores_unused_markdown_and_trust() {
             Some(install_unused(Unused::Trust))
         } else {
             replace_private_bytes(&tools, format!("{SELECTED}[markdown.paddleocr_vl_local]\nkind = 'offline_api'\nurl = 'https://127.0.0.1:8443'\nmodel = 'test-embedding'\nwire_format = 'messages'\nmodel_version_pin = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\nchat_template_hash = 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'\ninstruction = ''\n").as_bytes());
-            Some(install_unused(Unused::RetiredAdapterConfig))
+            Some(install_unused(Unused::UnknownAdapterConfig))
         };
         if unused == "markdown_transport" {
             // The selected Gemini grant must not validate an unrelated local
@@ -921,7 +921,7 @@ fn snapshot_ignores_unconsumed_adapter_configuration_and_credentials() {
     initialize_ledger();
     let root = fixture();
     let _local = TestEnvGuard::remove("KIO_EVAL_DETERMINISTIC_EMBED");
-    for dependency in [Unused::Tools, Unused::RetiredAdapterConfig, Unused::Trust] {
+    for dependency in [Unused::Tools, Unused::UnknownAdapterConfig, Unused::Trust] {
         let (path, bytes) = install_unused(dependency);
         fs::write(
             root.path().join("note.md"),
@@ -1354,23 +1354,30 @@ fn consumed_search_and_index_device_policy_stays_mandatory() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     initialize_ledger();
-    let root = fixture();
+    let root = PrivateTempDir::new();
+    let ctx = context(root.path());
+    crate::execute(
+        &ctx,
+        CommandRequest::Init(InitArgs {
+            path: None,
+            independent: true,
+            yes: true,
+        }),
+    )
+    .unwrap();
     let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("kio");
     if !config.exists() {
         create_private_test_directory(&config);
     }
     let path = config.join("config.toml");
     private_bytes(&path, b"[observability]\nretention_days = 0\n");
-    let error = crate::execute(&context(root.path()), text_search()).unwrap_err();
+    let error = crate::execute(&ctx, text_search()).unwrap_err();
     assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
-    for invalid in [
-        "[adapter.policy]\nmax_input_bytes = 0\n",
-        "[markdownize.incremental]\nthreshold = 2.0\n",
-    ] {
-        replace_private_bytes(&path, invalid.as_bytes());
-        let error = crate::execute(&context(root.path()), index(false)).unwrap_err();
-        assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001", "{invalid}");
-    }
+    assert!(error.message().starts_with("config.toml:"), "{error}");
+    replace_private_bytes(&path, b"[adapter.policy]\nmax_input_bytes = 0\n");
+    let error = crate::execute(&ctx, index(false)).unwrap_err();
+    assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
+    assert!(error.message().starts_with("config.toml:"), "{error}");
 }
 
 #[test]

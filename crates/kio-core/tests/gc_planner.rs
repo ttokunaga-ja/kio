@@ -183,24 +183,23 @@ fn automation_binding_is_capability_bound_strict_and_defaults_manual() {
     );
 
     // Automatic deletion authority is the complete validated `[gc]` subtree,
-    // not unrelated configuration that `index --approve` may durably update
-    // during its own writer transaction.
+    // and is independent of the Adapter input limit.
     f.policy(
         "[gc]\nmode = \"after_index\"\nmax_runtime_seconds = 17\n\
          [gc.auto_retention]\nkeep_last_hours = 1\n\
-         [adapter.policy]\nallow_network = false\n",
+         [adapter.policy]\nmax_input_bytes = 104857600\n",
     );
     let authority = session.automation_binding().unwrap();
     f.policy(
         "[gc]\nmode = \"after_index\"\nmax_runtime_seconds = 17\n\
          [gc.auto_retention]\nkeep_last_hours = 1\n\
-         [adapter.policy]\nallow_network = true\n",
+         [adapter.policy]\nmax_input_bytes = 52428800\n",
     );
     assert_eq!(session.automation_binding().unwrap(), authority);
     f.policy(
         "[gc]\nmode = \"after_index\"\nmax_runtime_seconds = 17\n\
          [gc.auto_retention]\nkeep_last_hours = 2\n\
-         [adapter.policy]\nallow_network = true\n",
+         [adapter.policy]\nmax_input_bytes = 52428800\n",
     );
     assert_ne!(session.automation_binding().unwrap(), authority);
 

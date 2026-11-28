@@ -9,15 +9,13 @@
 //!
 //! §R-ruling-2026-07-22 (P2-C 仕上げロット E) landed PC8-14 (§C tokenizer/
 //! MATCH-generation rewrite — `query_tokens`/`build_query_plan`,
-//! `execute_like_fallback`), PC22/23/31/33/40 (§F/§H tree-scoped
+//! `execute_like_fallback`), PC40 (§F/§H tree-scoped
 //! `chunking_config_hash` directly from each target tree), PC37-39/
 //! 41-43 (§J `chunk_publications` write side — multi-introduction via
 //! `HistoryGraph::ancestor_most_introductions` and association-scoped
 //! publication filtering), PC52 (§N per-scope `--vector` profile-incompat
 //! exclusion, `VEC_PROFILE_INCOMPATIBLE_REASON`/`VEC_PROFILE_ABSENT_REASON`),
-//! and PC61-63 (§P rebuild-only HEAD-limited re-association, scoped to
-//! `rebuild_step3_index`'s own loop per `historical_reindex.rs`'s documented
-//! lesson — `retained_history_instances` itself is untouched).
+//! among other search contracts.
 //!
 //! Still not covered here (deferred by this pass too — see its final
 //! report): PC6/PC7's exact adapter-failure injection (no seam for a
@@ -2354,7 +2352,7 @@ fn pc40_config_association_creation_is_stable_and_publication_is_separate() {
 }
 
 #[test]
-fn pc40_publication_cannot_backdate_a_later_config_to_an_older_tree() {
+fn pc40_publication_rejects_a_tree_with_a_different_chunking_hash() {
     let dir = canonical_tempdir();
     fs::write(
         dir.path().join("a.md"),
@@ -2362,21 +2360,31 @@ fn pc40_publication_cannot_backdate_a_later_config_to_an_older_tree() {
     )
     .unwrap();
     init(&dir);
-    let old_commit = success(&dir, &["index", "--offline"])["commit_hash"]
+    let indexed_commit = success(&dir, &["index", "--offline"])["commit_hash"]
         .as_str()
         .unwrap()
         .to_owned();
 
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 10\n",
-    )
-    .unwrap();
-    let new_commit = success(&dir, &["index", "--offline"])["commit_hash"]
-        .as_str()
+    // Simulate a retained tree from a different internal chunking generation.
+    let repo = Repository::open(dir.path()).unwrap();
+    let store = repo.object_store();
+    let indexed = repo.read_commit(&indexed_commit).unwrap();
+    let mut other_tree = repo.read_tree(&indexed.tree).unwrap();
+    other_tree.chunking_config_hash = kio_core::dag::chunking_config_hash("heading", 10).unwrap();
+    let mut other = indexed.clone();
+    other.tree = store
+        .write_json(
+            ObjectKind::Tree,
+            &serde_json::to_value(&other_tree).unwrap(),
+        )
         .unwrap()
-        .to_owned();
-    assert_ne!(new_commit, old_commit);
+        .0;
+    other.parent = Some(indexed_commit.clone());
+    let other_commit = store
+        .write_json(ObjectKind::Commit, &serde_json::to_value(&other).unwrap())
+        .unwrap()
+        .0;
+    fs::write(repo.kio_dir().join("HEAD"), format!("{other_commit}\n")).unwrap();
 
     let ledger = dir.path().join(".kio/index/chunks.jsonl");
     let mut replaced = false;
@@ -2387,312 +2395,21 @@ fn pc40_publication_cannot_backdate_a_later_config_to_an_older_tree() {
             let mut value: Value = serde_json::from_str(line).unwrap();
             if !replaced
                 && value["event"] == "publication"
-                && value["introduction_commit"] == new_commit
+                && value["introduction_commit"] == indexed_commit
             {
-                value["introduction_commit"] = Value::String(old_commit.clone());
+                value["introduction_commit"] = Value::String(other_commit.clone());
                 replaced = true;
             }
             serde_json::to_string(&value).unwrap()
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(replaced, "the new config must have a publication event");
+    assert!(replaced, "the indexed tree must have a publication event");
     fs::write(&ledger, format!("{rewritten}\n")).unwrap();
 
     let (code, error) = run(&dir, &["repair", "rebuild-db"]);
     assert_ne!(code, 0, "{error}");
     assert_eq!(error["error_code"], "KIO-E-STORE-CORRUPT-001", "{error}");
-}
-
-// ---------------------------------------------------------------------------
-// §F/§H — tree-scoped chunking_config_hash (PC22/PC23/PC31/PC33)
-// ---------------------------------------------------------------------------
-
-/// PC22/PC23/PC31 (05 §1.5 L200, §1.6 L237-239): `--at <commit>`
-/// resolves the TARGET tree's own `chunking_config_hash`, not whatever
-/// config.toml currently says. Observed indirectly through chunk SHAPE
-/// (`searched_scopes[]` does not expose the hash itself — only the cursor
-/// preimage and `query_hash` computation consume it internally): shrinking
-/// `max_chars` re-splits a long paragraph into more, differently-hashed
-/// chunks. HEAD/bare search must see the re-split (new-config) chunks;
-/// `--at Ca` must keep resolving Ca's own pre-split (old-config) shape.
-#[test]
-fn pc22_pc23_pc31_at_uses_the_target_trees_config_not_current() {
-    let dir = canonical_tempdir();
-    let long_body = "atreeconfigtoken ".repeat(50);
-    fs::write(dir.path().join("a.md"), format!("# A\n\n{long_body}\n")).unwrap();
-    init(&dir);
-    let ca = success(&dir, &["index", "--offline"])["commit_hash"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let at_ca_before = success(
-        &dir,
-        &[
-            "search",
-            "atreeconfigtoken",
-            "--at",
-            &ca,
-            "--mode",
-            "text",
-            "--scope",
-            ".",
-        ],
-    );
-    let chunks_before = chunk_hash_set(&at_ca_before);
-    assert_eq!(
-        chunks_before.len(),
-        1,
-        "the default max_chars must keep this paragraph as a single chunk: {at_ca_before}"
-    );
-
-    // a.md stays HEAD-referenced (nothing deletes it), so it picks up a NEW
-    // association under the changed config on top of its untouched old one
-    // (PC61/62 does not apply here — this is not a history-only identity).
-    // A much smaller max_chars forces the SAME paragraph to re-split, so the
-    // new generation's chunk_hash (byte_start/byte_end shift) genuinely
-    // differs from the old one — not a same-hash no-op reindex. A second
-    // file is ALSO added so HEAD genuinely advances past Ca (a config-only
-    // change with no tracked-content change never advances HEAD at all,
-    // which would make "Ca" and "current HEAD" the same commit and leave no
-    // distinct target-tree binding to verify).
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 30\n",
-    )
-    .unwrap();
-    fs::write(dir.path().join("b.md"), "# B\n\nunrelated filler content\n").unwrap();
-    success(&dir, &["index", "--offline"]);
-
-    let bare = success(&dir, &["search", "atreeconfigtoken", "--mode", "text"]);
-    let chunks_bare = chunk_hash_set(&bare);
-    assert!(
-        chunks_bare.len() > 1,
-        "current/HEAD search must see the re-split (new-config) chunks: {bare}"
-    );
-    assert!(
-        chunks_bare.is_disjoint(&chunks_before),
-        "the new-config chunks must be genuinely different from the old one"
-    );
-
-    let at_ca_after = success(
-        &dir,
-        &[
-            "search",
-            "atreeconfigtoken",
-            "--at",
-            &ca,
-            "--mode",
-            "text",
-            "--scope",
-            ".",
-        ],
-    );
-    let chunks_at_ca_after = chunk_hash_set(&at_ca_after);
-    assert_eq!(
-        chunks_at_ca_after, chunks_before,
-        "--at Ca must keep resolving Ca's OWN (old-config, single-chunk) shape, \
-         not HEAD's current (re-split) one: {at_ca_after}"
-    );
-
-    // Switch back to A and create C3, then edit the mutable config back to B
-    // without publishing another snapshot. B is now an ancestor association
-    // of C3, so any "prefer live/any reaching association" heuristic chooses
-    // B incorrectly. Only C3's required tree field can select A.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 6000\n",
-    )
-    .unwrap();
-    fs::write(dir.path().join("c.md"), "# C\n\nadvance back to config A\n").unwrap();
-    let c3 = success(&dir, &["index", "--offline"])["commit_hash"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 30\n",
-    )
-    .unwrap();
-
-    let at_c3 = success(
-        &dir,
-        &[
-            "search",
-            "atreeconfigtoken",
-            "--at",
-            &c3,
-            "--mode",
-            "text",
-            "--scope",
-            ".",
-        ],
-    );
-    assert_eq!(
-        chunk_hash_set(&at_c3),
-        chunks_before,
-        "A -> B -> A must resolve C3's explicit A tree binding even while config.toml says B: {at_c3}"
-    );
-
-    let pointer_json = serde_json::to_string(&at_c3["results"][0]["evidence_pointer"]).unwrap();
-    let verified = success(&dir, &["evidence", "verify", &pointer_json]);
-    assert_eq!(
-        verified["status"], "alive",
-        "Evidence verification must use the basis commit tree config, not mutable config.toml: {verified}"
-    );
-}
-
-fn chunk_hash_set(search: &Value) -> std::collections::BTreeSet<String> {
-    search["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|result| result["chunk_hash"].as_str().unwrap().to_owned())
-        .collect()
-}
-
-/// PC33 (05 §1.6): one history query may contain bindings whose trees pin
-/// different chunking configurations. Each alias is filtered with its own
-/// pointer commit's tree hash; the HEAD tree's config is not a scope-wide
-/// substitute.
-#[test]
-fn pc33_history_selectors_use_each_binding_trees_config() {
-    let dir = canonical_tempdir();
-    let body = "perbindingconfigtoken ".repeat(40);
-    fs::write(dir.path().join("old.md"), format!("# Old\n\n{body}\n")).unwrap();
-    init(&dir);
-    let c1 = success(&dir, &["index", "--offline"])["commit_hash"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let at_c1 = success(
-        &dir,
-        &[
-            "search",
-            "perbindingconfigtoken",
-            "--at",
-            &c1,
-            "--mode",
-            "text",
-            "--scope",
-            ".",
-        ],
-    );
-    let old_chunks = chunk_hash_set(&at_c1);
-    assert_eq!(old_chunks.len(), 1, "fixture must begin under config A");
-
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 30\n",
-    )
-    .unwrap();
-    fs::remove_file(dir.path().join("old.md")).unwrap();
-    fs::write(
-        dir.path().join("current.md"),
-        "# Current\n\nconfig B head\n",
-    )
-    .unwrap();
-    success(&dir, &["index", "--offline"]);
-
-    for selector in ["--all-history", "--include-deleted"] {
-        let result = success(
-            &dir,
-            &[
-                "search",
-                "perbindingconfigtoken",
-                selector,
-                "--mode",
-                "text",
-                "--scope",
-                ".",
-            ],
-        );
-        assert_eq!(
-            chunk_hash_set(&result),
-            old_chunks,
-            "{selector} must retain C1's config-A binding under a config-B HEAD: {result}"
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// §P — rebuild-only HEAD-limited re-association (PC61/PC62/PC63)
-// ---------------------------------------------------------------------------
-
-/// PC61/PC62/PC63 (04 §4.6, U145): a chunking-config change only creates a
-/// NEW `chunk_config_generations` association for HEAD-referenced content —
-/// a history-only identity (its file was deleted before the config changed)
-/// keeps its old association only (no wasted re-chunk/re-embed of content no
-/// live tree can reach), yet a `--at` search of the commit where it was
-/// still live still finds it through that commit tree's exact old-config
-/// association. There is no live-value or association-order substitution.
-#[test]
-fn pc61_pc62_pc63_head_limited_reassociation_still_leaves_at_searchable() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.md"), "# A\n\nheadonlytoken content\n").unwrap();
-    fs::write(dir.path().join("b.md"), "# B\n\nhistoryonlytoken content\n").unwrap();
-    init(&dir);
-    let c1 = success(&dir, &["index", "--offline"])["commit_hash"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    fs::remove_file(dir.path().join("b.md")).unwrap();
-    success(&dir, &["index", "--offline"]);
-
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 42\n",
-    )
-    .unwrap();
-    success(&dir, &["index", "--offline"]);
-
-    let conn = rusqlite::Connection::open(sqlite_path(&dir)).unwrap();
-    let a_config_count: i64 = conn
-        .query_row(
-            "SELECT count(DISTINCT g.chunking_config_hash) FROM chunks c \
-             JOIN chunk_config_generations g ON g.chunk_id = c.chunk_id \
-             WHERE c.raw_path = 'a.md'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        a_config_count, 2,
-        "a.md is HEAD-referenced and must pick up the new config association"
-    );
-    let b_config_count: i64 = conn
-        .query_row(
-            "SELECT count(DISTINCT g.chunking_config_hash) FROM chunks c \
-             JOIN chunk_config_generations g ON g.chunk_id = c.chunk_id \
-             WHERE c.raw_path = 'b.md'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        b_config_count, 1,
-        "b.md is history-only and must NOT pick up the new config association (PC61/62)"
-    );
-    drop(conn);
-
-    let at_c1 = success(
-        &dir,
-        &[
-            "search",
-            "historyonlytoken",
-            "--at",
-            &c1,
-            "--mode",
-            "text",
-            "--scope",
-            ".",
-        ],
-    );
-    assert!(
-        !at_c1["results"].as_array().unwrap().is_empty(),
-        "C1's tree-bound old-config association must remain searchable: {at_c1}"
-    );
 }
 
 // ---------------------------------------------------------------------------

@@ -123,9 +123,11 @@ pub fn builtin_prepare_profile() -> AdapterProfile {
     profile
 }
 
+pub const ONLINE_BBOX_ANNOTATION_ENABLED: bool = true;
+
 #[must_use]
 pub fn standard_online_markdownize_profile() -> AdapterProfile {
-    standard_online_markdownize_profile_with_bbox(true)
+    standard_online_markdownize_profile_with_bbox(ONLINE_BBOX_ANNOTATION_ENABLED)
 }
 
 #[must_use]

@@ -317,7 +317,7 @@ corpus を水増しせず、独立した fixture で測る。最初の層は再�
 
 - 20 leaf scopes × 200 Markdown files × 30 ATX sections = **120,000 current chunks**
 - 14 の利用者属性、20 の用途を engineering / research / ML-data / product / security / client / inbox に分ける
-- 1 section を既定 `[chunking] strategy="heading", max_chars=6000` の 1 chunk 未満に保つ
+- 各 section を 6,000 Unicode scalar values 未満に保ち、1 chunk に収める
 - Kio は scope 直下だけを対象にするため、collection root 自体は scope にせず、20 leaf folders を個別 scope にする
 
 folder と利用者・用途の対応は manifest にも保存する。

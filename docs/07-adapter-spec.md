@@ -135,7 +135,7 @@ HTTPS は device-local の登録済み managed CA snapshot だけを信頼し、
 CA の登録・回転・失効・status は scope に依存しない。明示的な rotation は generation を進める。
 選択された HTTPS 送信は trust-store lock の下で active な CA を固定・検証し、通信中はその lock を保持する。
 失効後は再登録まで HTTPS を利用できない。managed snapshot は [Kio 作成物の保護](10-operations.md#43-kio-created-object-boundary)
-に従い、元パスや証明書本文は送信状態や秘密送信確認に保存しない。`ca_pem_path` の直接指定は拒否する。
+に従い、元パスや証明書本文は送信状態や秘密送信確認に保存しない。
 
 ローカル窓の接続先は device の tools 設定に置き、`cmd` / `args` は受理しない。
 Markdownize OCR は `POST {url}/layout-parsing` を使う。Markdownize role の設定が拒否された場合は
@@ -465,8 +465,8 @@ incremental の詳細プロンプト規約は §8 (生成 LLM 系のみ。§8 �
 - 表は Markdown 本文に inline で保持する (`table_format=null` 相当)。独立 table object は作らない。
 - 文書内 embedded image は抽出して image object ([03-data-model.md §2](03-data-model.md)) として保存し、Markdown 内の参照は `kio://<scope_id>/object/image/<image_hash>` に置換する ([08-evidence-pointer-spec.md §2.3](08-evidence-pointer-spec.md))。
 - bbox / page / confidence score は unit metadata に記録する。**Evidence Pointer schema には含めない**。
-- 図中テキストは `[markdownize] bbox_annotation` が有効な場合（既定）、説明・書き起こしを
-  unit metadata に記録し、参照画像の近くに検索可能テキストとして反映する。設定は `tool_profile_hash` に含める。
+- オンライン OCR は図中テキストの説明・書き起こしを
+  unit metadata に記録し、参照画像の近くに検索可能テキストとして反映する。注釈の有効状態は `tool_profile_hash` に含める。
   Mistral の bbox annotation の追加費用は OCR 単価に反映する。生成 LLM による二次 fallback は対象外とする。
   - wire は次の exact `bbox_annotation_format` JSON Schema 1 個を使い、説明/書き起こし指示は schema
     field description に固定する (bbox 専用 prompt parameter は使わない)。各 `pages[].images[]` の
@@ -796,23 +796,18 @@ OCR 処理結果と `tool_profile_hash` の `model_version_pin` には要求 pin
 
 ```toml
 [adapter.policy]
-allowed_scope = "."
-max_input_bytes = 104857600        # 100 MiB (= 100 * 1024 * 1024)
-timeout_seconds = 300
-redact_logs = true
-store_request_body = false
-store_response_body = false
-require_command_confirmation = true
+max_input_bytes = 104857600        # 100 MiB
+
+# 端末の config.toml で指定するローカル HTTP Adapter 用の上書き
+[adapter.policy.offline_api]
+timeout_seconds = 120
 ```
 
-設計上は `[adapter.policy.<execution_mode>]` で `online_api`、`offline_api`、`deterministic_library`
-ごとの値（`timeout_seconds`、`max_input_bytes` など）を上書きでき、未指定のキーは共通設定を継承する。
-適用対象とタイミングは変わらず、上限は AdapterRun 一回（request または job）ごとに適用する。
-`offline_api` 専用の既定値はローカル OCR の実測で決める。
-
-現行実装で有効な上書きは `[adapter.policy.offline_api]` の `timeout_seconds` だけである。
-省略時は共通の 300 秒を継承する。共通 `timeout_seconds` の 300 以外の値、
-`online_api` と `deterministic_library` の sub-table は `KIO-E-CONFIG-NOT-IMPLEMENTED-001` で拒否する。
+入力上限は AdapterRun 一回（request または job）ごとに適用する。
+ローカル HTTP Adapter の上書きを省略した場合は、接続・読み取り・書き込み各 30 秒、全体 300 秒の
+内部 HTTP policy を使う。実効の全体期限は読み取り・書き込みと全体上限の最小値。上書きは
+読み取り・書き込み・全体上限に適用し、接続上限は 30 秒とする。
+Kio は登録された scope 内の入力を扱い、監査ログにリクエストとレスポンスの本文を保存しない。
 
 Markdownize / Embedding runtime は同梱 target だけを実行し、任意コマンドの実行経路を持たない。
 
@@ -860,7 +855,7 @@ MVP における Adapter の脅威モデルを次のとおり確定する。
      単位。task 全体の総量上限ではない — 総量は budget cap 側が律する) — 超過は送信前に当該 task を
      terminal failed (invalid_input・非再試行) とし、送信しない (課金なし)
      Office の変換前に原本を読み込む処理は、ローカルの standard メモリ予算内で行う。
-   - Kio は allowed_scope 外のファイルを Adapter に渡さない (入力制御)
+   - Kio は対象 scope 外のファイルを Adapter に渡さない (入力制御)
    - Kio は永続 gate が不成立の Adapter にオンライン送信前提の task を発行しない
    - AdapterRun (task_id / input_hashes / output_hashes / status) を監査ログとして残す
 

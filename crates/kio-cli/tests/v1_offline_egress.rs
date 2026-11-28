@@ -45,7 +45,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(lane: Lane) -> Self {
+    fn new() -> Self {
         let temp = canonical_tempdir();
         let root = temp.path().join("root");
         let home = temp.path().join("home");
@@ -68,15 +68,6 @@ impl Fixture {
         // Ledger initialization is intentional: this is a paid-online fixture,
         // and the offline assertions must prove that it creates no *new* rows.
         fixture.ok(&["ledger", "init"]);
-        if matches!(lane, Lane::Batch) {
-            // The built-in OCR adapter normally prefers Batch.  Keep this
-            // explicit so the Batch provider trace is the observed boundary.
-            fs::write(
-                fixture.root().join(".kio/config.toml"),
-                "[markdownize]\nbbox_annotation = false\n",
-            )
-            .unwrap();
-        }
         fixture.ok_with_env(
             &["adapter", "external-send", "on"],
             &[("KIO_TEST_MISTRAL_OCR", "mock")],
@@ -204,7 +195,7 @@ fn batch_script(capture: &Path) -> String {
 #[test]
 fn offline_batch_resume_and_retry_block_sync_and_batch_ocr_egress() {
     for lane in [Lane::Sync, Lane::Batch] {
-        let fixture = Fixture::new(lane);
+        let fixture = Fixture::new();
         let trace = fixture.root().join(match lane {
             Lane::Sync => "sync-ocr-receipt.txt",
             Lane::Batch => "batch-ocr-trace.jsonl",

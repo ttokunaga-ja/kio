@@ -16,10 +16,6 @@
 //! it wherever the collect path resolves the online profile (network-free
 //! model-pin resolution), mirroring the sync-lane tests.
 //!
-//! Scope config pins `[markdownize] bbox_annotation = false` before the
-//! first index: (historical note — the batch input body now carries
-//! `bbox_annotation_format`, so the Batch lane only engages for
-//! bbox-disabled tasks (`markdownize_send_lane`'s documented gate).
 
 mod support;
 
@@ -185,12 +181,7 @@ fn scanned_markdownize_task(status: &Value) -> Value {
     tasks[0].clone()
 }
 
-/// Scope setup shared by every test: scanned PDF fixture, `[markdownize]
-/// bbox_annotation = false` (the Batch lane's bbox gate) written BEFORE the
-/// first index so the task enqueues bbox-disabled, then `index --approve`
-/// (records the scan approval AND publishes the persistent per-adapter
-/// network opt-in + `allow_network = true`, exactly like the sync-lane tests
-/// office_03/qa2 rely on). Returns the task's `input_hash`.
+/// Index and authorize the scanned PDF. Returns the task input hash.
 ///
 /// NOTE: the SUBMISSION itself happens on `kio batch resume`, not on `kio
 /// index` — R10-7 ("an online markdownize task can only ever be DRIVEN by
@@ -198,13 +189,6 @@ fn scanned_markdownize_task(status: &Value) -> Value {
 fn setup_scanned_scope(dir: &TempDir) -> String {
     fs::write(dir.path().join("scan.pdf"), scanned_pdf_bytes()).unwrap();
     init(dir);
-    // Merge-safe order: the bbox key is written first; `index --approve`'s
-    // network-approval publish merges `allow_network` into the same file.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[markdownize]\nbbox_annotation = false\n",
-    )
-    .unwrap();
     kio(dir, &["index", "--yes"])
         .env("KIO_TEST_MISTRAL_OCR", "mock")
         .arg("--json")

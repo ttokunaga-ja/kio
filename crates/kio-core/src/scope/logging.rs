@@ -329,27 +329,8 @@ pub(crate) fn append_observation(
     verify_device_log_root(&owned)?;
     #[cfg(test)]
     after_logs_admitted();
-    // N3: honor `redact_logs` (06 §8 / 10 §11.6, default true) before writing. The
-    // KioError context routinely carries a `path` (and search/adapter contexts a
-    // `query`/`prompt`); writing them verbatim both violates the redaction policy
-    // and defeats purge, whose scrubber assumes "path is never recorded". Mask the
-    // sensitive keys recursively so nested contexts (e.g. an index partial-failure
-    // `output`) are covered too.
-    let redact = redact_logs_enabled(control);
-    if redact {
-        redact_context(&mut context);
-    }
-    // P4: several error Displays embed an absolute path in their *message*
-    // (`io error at {path}`, `corrupt store file at {path}`), which N3's
-    // context-only masking missed — the path then landed verbatim in
-    // errors.jsonl, breaking the "path is never recorded" premise (10 §11.6) and,
-    // combined with a group-readable errors.jsonl, leaking scope paths to other
-    // local users. Mask absolute-path tokens in the message too under redact_logs.
-    let message: Value = if redact {
-        Value::String(redact_message_paths(message))
-    } else {
-        Value::String(message.to_owned())
-    };
+    redact_context(&mut context);
+    let message = redact_message_paths(message);
     // R13-3: the device-global logs (events/errors/metrics) are governed by the
     // device-level `[observability] retention_days` (default 30). Rotation/prune is
     // best-effort inside `append_jsonl_rotating`.
@@ -422,25 +403,6 @@ fn looks_like_absolute_path_token(token: &str) -> bool {
     let windows_unc_absolute = token.len() > 2 && token.starts_with(r"\\");
 
     (token.len() > 1 && token.starts_with('/')) || windows_drive_absolute || windows_unc_absolute
-}
-
-/// Whether `redact_logs` is in effect (06 §8 default true). Read from the user
-/// config's `[adapter.policy]`; the observation logs are device-global so the
-/// device-level config governs them. Absent config / key -> the secure default.
-fn redact_logs_enabled(control: &crate::control::ControlHandle) -> bool {
-    let path = config_home(control).join("kio/config.toml");
-    let Ok(text) = fs::read_to_string(&path) else {
-        return true;
-    };
-    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
-        return true;
-    };
-    value
-        .get("adapter")
-        .and_then(|adapter| adapter.get("policy"))
-        .and_then(|policy| policy.get("redact_logs"))
-        .and_then(toml::Value::as_bool)
-        .unwrap_or(true)
 }
 
 /// Recursively replace the values of sensitive keys with `[redacted]` anywhere

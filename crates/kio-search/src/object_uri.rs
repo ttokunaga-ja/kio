@@ -116,7 +116,7 @@ pub struct RelatedImage {
 /// body, and `kio open` is what terminates that case (05-runtime.md §1.7).
 ///
 /// Anything that does not parse is dropped rather than guessed at (fail-empty).
-/// A chunk is a byte span of a normalized unit (03 §8.1), so a `[chunking]`
+/// A chunk is a byte span of a normalized unit (03 §8.1), so a chunking
 /// boundary can cut a reference in half; returning a URI built from a truncated
 /// hash would be worse than returning nothing.
 ///
@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn w3_drops_references_cut_by_a_chunk_boundary() {
-        // `[chunking].max_chars` can split a unit mid-reference (03 §8.1). Each
+        // The chunk length limit can split a unit mid-reference (03 §8.1). Each
         // truncation below must yield nothing rather than a guessed hash.
         let full = format!("前段\n\n![fig-1]({})", image_uri(HASH_A));
         for cut in [

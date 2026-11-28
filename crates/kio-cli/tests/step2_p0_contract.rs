@@ -533,9 +533,7 @@ fn ct2_incr_001_all_conditions_use_incremental() {
         raw_hash_only_changed: true,
         adapter_capabilities: vec!["incremental_update".to_owned()],
         change_rate: 0.09,
-        threshold: 0.30,
         consecutive_incremental_count: 4,
-        max_consecutive_incremental: 5,
     });
     assert_eq!(decision.mode, MarkdownizeMode::Incremental);
 }
@@ -547,9 +545,7 @@ fn ct2_incr_002_no_previous_run_falls_back_full() {
         raw_hash_only_changed: true,
         adapter_capabilities: vec!["incremental_update".to_owned()],
         change_rate: 0.09,
-        threshold: 0.30,
         consecutive_incremental_count: 0,
-        max_consecutive_incremental: 5,
     };
     assert_eq!(choose_markdownize_mode(&input).mode, MarkdownizeMode::Full);
 }
@@ -561,9 +557,7 @@ fn ct2_incr_003_tool_profile_change_falls_back_full() {
         raw_hash_only_changed: false,
         adapter_capabilities: vec!["incremental_update".to_owned()],
         change_rate: 0.09,
-        threshold: 0.30,
         consecutive_incremental_count: 0,
-        max_consecutive_incremental: 5,
     };
     assert_eq!(choose_markdownize_mode(&input).mode, MarkdownizeMode::Full);
 }
@@ -575,9 +569,7 @@ fn ct2_incr_004_missing_capability_falls_back_full() {
         raw_hash_only_changed: true,
         adapter_capabilities: Vec::new(),
         change_rate: 0.09,
-        threshold: 0.30,
         consecutive_incremental_count: 0,
-        max_consecutive_incremental: 5,
     };
     assert_eq!(choose_markdownize_mode(&input).mode, MarkdownizeMode::Full);
 }
@@ -589,9 +581,7 @@ fn ct2_incr_005_change_rate_threshold_falls_back_full() {
         raw_hash_only_changed: true,
         adapter_capabilities: vec!["incremental_update".to_owned()],
         change_rate: 0.40,
-        threshold: 0.30,
         consecutive_incremental_count: 0,
-        max_consecutive_incremental: 5,
     };
     assert_eq!(choose_markdownize_mode(&input).mode, MarkdownizeMode::Full);
 }
@@ -603,9 +593,7 @@ fn ct2_incr_006_max_consecutive_falls_back_full() {
         raw_hash_only_changed: true,
         adapter_capabilities: vec!["incremental_update".to_owned()],
         change_rate: 0.09,
-        threshold: 0.30,
         consecutive_incremental_count: 5,
-        max_consecutive_incremental: 5,
     };
     assert_eq!(choose_markdownize_mode(&input).mode, MarkdownizeMode::Full);
 }

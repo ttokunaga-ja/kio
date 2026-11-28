@@ -2472,15 +2472,6 @@ mod tests {
     }
 
     #[test]
-    fn gc_scope_config_rejects_device_local_ca_path() {
-        let error = parse_config_bytes(
-            b"[adapter.policy.offline_api]\nca_pem_path = \"/private/device-ca.pem\"\n",
-        )
-        .unwrap_err();
-        assert_eq!(error.error_code(), "KIO-E-CONFIG-NOT-IMPLEMENTED-001");
-    }
-
-    #[test]
     fn snapshot_state_pending_journal_is_not_a_fresh_missing_checkpoint() {
         let root = tempfile::tempdir().unwrap();
         let repo = Repository::init(root.path()).unwrap();

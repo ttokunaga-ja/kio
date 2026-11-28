@@ -617,7 +617,7 @@ fn ct_cli_011_012_013_lock_and_schema_errors_are_structured() {
     fs::write(temp.path().join(".kio/config.toml"), "").unwrap();
     fs::write(
         temp.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 0\n",
+        "[adapter.policy]\nmax_input_bytes = 0\n",
     )
     .unwrap();
     kio()

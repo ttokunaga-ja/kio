@@ -68,15 +68,8 @@ impl Fixture {
     }
 
     fn import(&self, source: &Path) -> Command {
-        let mut command = self.command(&[
-            "--json",
-            "model",
-            "install",
-            "embeddinggemma-2",
-            "--yes",
-            "--offline",
-            "--from",
-        ]);
+        let mut command =
+            self.command(&["--json", "model", "install", "--yes", "--offline", "--from"]);
         command.arg(source);
         command
     }

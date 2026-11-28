@@ -57,14 +57,6 @@
       "required": ["rules"],
       "additionalProperties": false
     },
-    "chunking": {
-      "type": "object",
-      "properties": {
-        "strategy": { "type": "string", "enum": ["heading"] },
-        "max_chars": { "type": "integer", "minimum": 1 }
-      },
-      "additionalProperties": false
-    },
     "budget": {
       "type": "object",
       "properties": {
@@ -143,51 +135,14 @@
       },
       "additionalProperties": false
     },
-    "markdownize": {
-      "type": "object",
-      "properties": {
-        "incremental": {
-          "type": "object",
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
-            "max_consecutive": { "type": "integer", "minimum": 0 }
-          },
-          "additionalProperties": false
-        },
-        "bbox_annotation": { "type": "boolean" }
-      },
-      "additionalProperties": false
-    },
     "adapter": {
       "type": "object",
       "properties": {
         "policy": {
           "type": "object",
           "properties": {
-            "allowed_scope": { "type": "string" },
             "max_input_bytes": { "type": "integer", "minimum": 1 },
-            "timeout_seconds": { "type": "integer", "minimum": 1 },
-            "redact_logs": { "type": "boolean" },
-            "store_request_body": { "type": "boolean" },
-            "store_response_body": { "type": "boolean" },
-            "require_command_confirmation": { "type": "boolean" },
-            "online_api": {
-              "type": "object",
-              "properties": {
-                "timeout_seconds": { "type": "integer", "minimum": 1 }
-              },
-              "additionalProperties": false
-            },
             "offline_api": {
-              "type": "object",
-              "properties": {
-                "timeout_seconds": { "type": "integer", "minimum": 1 },
-                "ca_pem_path": { "type": "string", "minLength": 1 }
-              },
-              "additionalProperties": false
-            },
-            "deterministic_library": {
               "type": "object",
               "properties": {
                 "timeout_seconds": { "type": "integer", "minimum": 1 }

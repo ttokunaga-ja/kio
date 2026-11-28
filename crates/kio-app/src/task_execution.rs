@@ -14,7 +14,7 @@ use crate::external_send;
 use crate::index::pipeline::IndexPipelineResult;
 use crate::index::pipeline::offline_markdownize_enqueue_status;
 use crate::index::pipeline::offline_output_ref;
-use crate::index::pipeline::online_markdownize_profile_for;
+use crate::index::pipeline::online_markdownize_profile;
 use crate::index::pipeline::online_output_ref;
 use crate::invocation::Invocation;
 use crate::ledger_access::BudgetObservation;
@@ -55,8 +55,8 @@ use crate::promotion::promote_completed_local_markdownize;
 use crate::promotion::promote_completed_online_markdownize;
 use crate::promotion::recover_pending_online_promotion;
 use crate::response::status::{BudgetStatusResponse, PausedTasksByHoldReason};
-use crate::settings::bbox_annotation_enabled;
 use crate::settings::user_config_toml_path;
+use kio_adapter::catalog::ONLINE_BBOX_ANNOTATION_ENABLED;
 use kio_adapter::catalog::active_local_ocr_execution_with_control;
 use kio_adapter::catalog::local_ocr_handles_media_type;
 use kio_adapter::tool_lock::AdapterRuntimeSettings;
@@ -371,7 +371,7 @@ fn execute_pending_markdownize_tasks(
     // N1a (defense in depth): even a Pending online markdownize task must not be
     // sent when its input is a Tier B (candidate-secret) file and the scope is not
     // `--send-secrets`-approved — in case the hold was cleared by some other path.
-    let online_profile = online_markdownize_profile_for(repo)?;
+    let online_profile = online_markdownize_profile();
     let secrets_approved = secrets_send_approved(
         adapter_settings,
         repo,
@@ -840,7 +840,7 @@ fn execute_pending_markdownize_tasks(
                 // the reservation estimate exactly as before when `usage` is
                 // absent/malformed/uncovered (`resolve_billing_from_reported_usage`'s
                 // existing CL27/CL28 rules).
-                let markdownize_profile = online_markdownize_profile_for(repo)?;
+                let markdownize_profile = online_markdownize_profile();
                 // This arm IS the synchronous send, so it settles at the
                 // standard rate. Reading the declaration raw made that true by
                 // accident and made the batch arm below wrong.
@@ -1525,7 +1525,7 @@ pub(crate) fn enqueue_online_placeholder_task(
     if is_text_native_media(&candidate.media_type) {
         return Ok(());
     }
-    let online_profile = online_markdownize_profile_for(repo)?;
+    let online_profile = online_markdownize_profile();
     // Stage 3: a declared `offline_api` pipeline owns this enrichment instead
     // of the cloud OCR. Resolved once, here, so the task's `output_ref` and the
     // status decision below cannot disagree about which route it is on.
@@ -1555,7 +1555,7 @@ pub(crate) fn enqueue_online_placeholder_task(
         ),
     };
     let secrets_hold = !secrets_approved && classify_secret(&candidate.input_path).is_some();
-    let effective_bbox_policy = bbox_annotation_enabled(repo)?;
+    let effective_bbox_policy = ONLINE_BBOX_ANNOTATION_ENABLED;
     // R15-2: supersede any stale online markdownize task for THIS path whose
     // `input_hash` differs from the current content. The file was edited after that
     // task was enqueued, so it is stale: `batch resume` would R14-2-supersede a

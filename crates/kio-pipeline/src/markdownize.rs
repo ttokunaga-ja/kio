@@ -331,9 +331,7 @@ pub struct IncrementalModeInput {
     pub raw_hash_only_changed: bool,
     pub adapter_capabilities: Vec<String>,
     pub change_rate: f64,
-    pub threshold: f64,
     pub consecutive_incremental_count: u32,
-    pub max_consecutive_incremental: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +412,9 @@ pub fn markdownize_units_with_control(
 
 #[must_use]
 pub fn choose_markdownize_mode(input: &IncrementalModeInput) -> IncrementalModeDecision {
+    const CHANGE_RATE_THRESHOLD: f64 = 0.30;
+    const MAX_CONSECUTIVE_INCREMENTAL: u32 = 5;
+
     let full = |reason: &str| IncrementalModeDecision {
         mode: MarkdownizeMode::Full,
         reason: Some(reason.to_owned()),
@@ -431,10 +432,10 @@ pub fn choose_markdownize_mode(input: &IncrementalModeInput) -> IncrementalModeD
     {
         return full("adapter_lacks_incremental_update");
     }
-    if input.change_rate >= input.threshold {
+    if input.change_rate >= CHANGE_RATE_THRESHOLD {
         return full("change_rate_threshold");
     }
-    if input.consecutive_incremental_count >= input.max_consecutive_incremental {
+    if input.consecutive_incremental_count >= MAX_CONSECUTIVE_INCREMENTAL {
         return full("max_consecutive_incremental");
     }
     IncrementalModeDecision {
@@ -3241,9 +3242,7 @@ mod tests {
             raw_hash_only_changed: true,
             adapter_capabilities: vec!["incremental_update".to_owned()],
             change_rate: 0.09,
-            threshold: 0.30,
             consecutive_incremental_count: 4,
-            max_consecutive_incremental: 5,
         };
         assert_eq!(
             choose_markdownize_mode(&ok).mode,

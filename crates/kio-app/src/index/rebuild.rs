@@ -74,7 +74,6 @@ use rusqlite::Connection;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process;
@@ -994,7 +993,7 @@ pub(super) fn rebuild_step3_index_with_regeneration_skips(
             }
         }
     }
-    let config = read_chunking_config(repo)?;
+    let config = kio_index::chunking::default_chunking_config().map_err(index_to_kio)?;
     // PC61/62: identities that already have AT LEAST ONE durable association
     // (under any config) as of the start of this rebuild. Combined with
     // `head_identity_keys` below, this distinguishes "a config change would
@@ -1519,33 +1518,6 @@ pub(crate) struct Step3RebuildReport {
     pub(crate) skipped_units: Vec<SkippedUnit>,
     /// Keep the verified pins and exact exclusions for same-command enrichment.
     pub(crate) enrichment_replay: Option<RebuildAuthorities>,
-}
-
-pub(crate) fn read_chunking_config(repo: &Repository) -> Result<ChunkingConfig> {
-    let path = repo.kio_dir().join("config.toml");
-    let text = fs::read_to_string(&path)
-        .map_err(|err| KioError::io(err.to_string(), path.display().to_string()))?;
-    let value: toml::Value =
-        toml::from_str(&text).map_err(|err| KioError::schema(err.to_string()))?;
-    let max_chars = value
-        .get("chunking")
-        .and_then(|chunking| chunking.get("max_chars"))
-        .and_then(toml::Value::as_integer)
-        .filter(|value| *value > 0)
-        .map(|value| value as u64)
-        .unwrap_or(6000);
-    let strategy = value
-        .get("chunking")
-        .and_then(|chunking| chunking.get("strategy"))
-        .and_then(toml::Value::as_str)
-        .unwrap_or("heading");
-    let hash =
-        kio_index::chunking::chunking_config_hash(strategy, max_chars).map_err(index_to_kio)?;
-    Ok(ChunkingConfig {
-        chunking_config_hash: hash,
-        strategy: strategy.to_owned(),
-        max_chars,
-    })
 }
 
 pub(crate) fn store_corrupt_error(path: &Path, message: impl Into<String>) -> KioError {
@@ -2374,6 +2346,7 @@ mod tests {
         MarkdownizeMode, NormalizedUnitManifestEntry, NormalizedUnitObject, PreparationProvenance,
     };
     use kio_pipeline::prepare::{UnitType, unit_ref};
+    use std::fs;
 
     #[test]
     fn p0_sixth_empty_rebuild_does_not_need_record_stages() {

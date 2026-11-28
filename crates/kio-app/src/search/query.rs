@@ -24,7 +24,6 @@ use crate::settings::cache_home;
 use crate::settings::data_home;
 use crate::settings::device_logs_retention_days;
 use crate::settings::scope_logs_retention_days;
-use crate::settings::user_config_toml_path;
 use kio_core::ExitCode;
 use kio_core::KioError;
 use kio_core::Result;
@@ -57,7 +56,6 @@ use sha2::Digest;
 use sha2::Sha256;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -1268,7 +1266,7 @@ pub(crate) fn append_search_logs(
     let scope_count = response.searched_scopes.len();
     let result_count = response.results.len();
     // Per-search latency record (05 §7, K8a): code KIO-M-SEARCH-001 / component
-    // "search" / metric search.latency_ms. redact_logs default omits query & path.
+    // "search" / metric search.latency_ms. The log omits query and path.
     if let Err(error) = append_jsonl_cli(
         ctx.locks,
         &data_home(ctx.control).join("kio/logs/metrics.jsonl"),
@@ -1294,15 +1292,6 @@ pub(crate) fn append_search_logs(
             diagnostic_safe_text(&error.to_string(), false)
         ));
     }
-    // R12-2: access.jsonl is scope-local, so its redact_logs is governed by the
-    // scope config first, falling back to the device-global user config, then the
-    // secure default (true). Under redaction (the default) the query is masked;
-    // with an explicit `redact_logs = false` the real query text is recorded.
-    let query_field = if access_log_redact(repo) {
-        json!("[redacted]")
-    } else {
-        json!(response.query)
-    };
     if let Err(error) = append_jsonl_cli(
         ctx.locks,
         &repo.kio_dir().join("logs/access.jsonl"),
@@ -1313,7 +1302,7 @@ pub(crate) fn append_search_logs(
             "component": "kio-cli",
             "message": "search access",
             "context": {
-                "query": query_field,
+                "query": "[redacted]",
                 "mode": search_mode_json(response.resolved_mode),
                 "result_count": result_count,
             },
@@ -1357,25 +1346,4 @@ pub(crate) fn append_failed_search_metrics(
         device_logs_retention_days(control),
         control,
     );
-}
-
-/// R12-2: effective `redact_logs` for the scope-local `access.jsonl`. The scope
-/// config wins over the user config (the log lives in `.kio/`, and 07 §7 attributes
-/// `[adapter.policy]` to `.kio/config.toml`); the device-global events/metrics/
-/// errors logs stay user-config-governed via `redact_logs_enabled` in kio-core.
-/// Absent everywhere → the secure default (true).
-fn access_log_redact(repo: &Repository) -> bool {
-    read_redact_logs_config(&repo.kio_dir().join("config.toml"))
-        .or_else(|| read_redact_logs_config(&user_config_toml_path(repo.control())))
-        .unwrap_or(true)
-}
-
-fn read_redact_logs_config(path: &Path) -> Option<bool> {
-    let text = fs::read_to_string(path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    value
-        .get("adapter")
-        .and_then(|adapter| adapter.get("policy"))
-        .and_then(|policy| policy.get("redact_logs"))
-        .and_then(toml::Value::as_bool)
 }

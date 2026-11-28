@@ -40,8 +40,6 @@ use crate::response::index::{
     SensitiveCandidate,
 };
 use crate::scope_access::ensure_raw_ingest_allowed;
-use crate::settings::bbox_annotation_enabled;
-use crate::settings::effective_incremental_config;
 use crate::settings::user_config_toml_path;
 use crate::task_execution::enqueue_online_placeholder_task;
 use crate::task_execution::is_reservation_bearing_send_failure;
@@ -50,7 +48,6 @@ use kio_adapter::catalog::builtin_offline_markdownize_adapter;
 use kio_adapter::catalog::builtin_prepare_profile;
 use kio_adapter::catalog::local_ocr_handles_media_type;
 use kio_adapter::catalog::standard_online_markdownize_profile;
-use kio_adapter::catalog::standard_online_markdownize_profile_with_bbox;
 #[cfg(debug_assertions)]
 use kio_adapter::identity::tool_profile_hash;
 use kio_adapter::office_convert::{
@@ -83,7 +80,6 @@ use kio_core::scope::{DeferredInput, DeferredInputReason, PendingNormalizeRef};
 #[cfg(debug_assertions)]
 use kio_core::test_control::MarkdownizeAdapterMode;
 use kio_pipeline::budget::read_budget_policy;
-use kio_pipeline::markdownize::IncrementalModeDecision;
 use kio_pipeline::markdownize::IncrementalModeInput;
 use kio_pipeline::markdownize::choose_markdownize_mode;
 use kio_pipeline::markdownize::persist_normalized_instance_with_control;
@@ -334,12 +330,6 @@ pub(crate) fn explicitly_allowed_tier_a_paths(preview: &ScanPreview) -> Result<B
 
 pub(crate) fn online_markdownize_profile() -> AdapterProfile {
     standard_online_markdownize_profile()
-}
-
-pub(crate) fn online_markdownize_profile_for(repo: &Repository) -> Result<AdapterProfile> {
-    Ok(standard_online_markdownize_profile_with_bbox(
-        bbox_annotation_enabled(repo)?,
-    ))
 }
 
 #[cfg(debug_assertions)]
@@ -878,7 +868,7 @@ pub(crate) fn run_index_pipeline(
     // never-attempted Pending task or a budget/secrets Paused hold — neither
     // reservation-bearing — is unaffected).
     if markdown_planning_ready && let Some(ledger) = ledger {
-        let online_profile = online_markdownize_profile_for(repo)?;
+        let online_profile = online_markdownize_profile();
         let placeholder_output_ref = online_output_ref(&online_profile.adapter_id);
         let reservation_scope_id = repo.scope_identity()?.scope_id;
         let mut live_paths = kio_core::disk_records::SortedRecordCursor::new(
@@ -955,8 +945,6 @@ pub(crate) fn run_index_pipeline(
         .map_err(pipeline_to_kio)?;
     let mut unsupported_by_path =
         SortedRecordCursor::new(latest_unsupported.iter(), |row| &row.path);
-    // R12-1: the documented `[markdownize.incremental]` overrides (were hardcoded).
-    let incremental_config = effective_incremental_config(repo)?;
     let mut head_ocr_normalizes = kio_core::disk_records::SortedRecordCursor::new(
         head_tree.iter().flat_map(|tree| tree.entries.iter()),
         |entry| &entry.path,
@@ -1477,42 +1465,26 @@ pub(crate) fn run_index_pipeline(
             );
             None
         });
-        let mapping = if incremental_config.enabled {
-            previous
-                .as_ref()
-                .map(|previous| map_units(&previous.prepared_units, &prepare.prepared_units))
-        } else {
-            None
-        };
+        let mapping = previous
+            .as_ref()
+            .map(|previous| map_units(&previous.prepared_units, &prepare.prepared_units));
         let incremental_hints = mapping
             .as_ref()
             .map(|mapping| incremental_hints_from_mapping(mapping, &prepare.prepared_units))
             .unwrap_or_else(|| all_changed_hints(&prepare.prepared_units));
-        // R12-1: `enabled = false` disables incremental entirely — always full mode
-        // (05 / docs/10:537). Otherwise the effective threshold / max_consecutive
-        // (were hardcoded 0.30 / 5) drive the documented decision.
-        let mode_decision = if incremental_config.enabled {
-            choose_markdownize_mode(&IncrementalModeInput {
-                has_previous_done_run: previous.is_some(),
-                raw_hash_only_changed: true,
-                adapter_capabilities: markdown_profile.capability_flags.clone(),
-                change_rate: mapping
-                    .as_ref()
-                    .map(|mapping| mapping.change_rate)
-                    .unwrap_or(1.0),
-                threshold: incremental_config.threshold,
-                consecutive_incremental_count: consecutive_incremental_count(
-                    &task_store,
-                    &candidate.input_path,
-                )?,
-                max_consecutive_incremental: incremental_config.max_consecutive,
-            })
-        } else {
-            IncrementalModeDecision {
-                mode: MarkdownizeMode::Full,
-                reason: Some("incremental_disabled".to_owned()),
-            }
-        };
+        let mode_decision = choose_markdownize_mode(&IncrementalModeInput {
+            has_previous_done_run: previous.is_some(),
+            raw_hash_only_changed: true,
+            adapter_capabilities: markdown_profile.capability_flags.clone(),
+            change_rate: mapping
+                .as_ref()
+                .map(|mapping| mapping.change_rate)
+                .unwrap_or(1.0),
+            consecutive_incremental_count: consecutive_incremental_count(
+                &task_store,
+                &candidate.input_path,
+            )?,
+        });
         let mode = mode_decision.mode;
         let generated_at = repo.control().now_utc_seconds();
         let run_id = format!("run_{}", new_ulid(repo.canonical_root()));

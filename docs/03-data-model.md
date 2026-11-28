@@ -34,7 +34,7 @@ raw / prepared / image / normalized_unit_object / chunk / embedding / manifest /
 .kio/
   .store-gate         init 時に全 OS で作る必須の空 regular file (恒久的な concurrency gate)
   HEAD
-  config.toml         folder-scope の設定 (ignore, chunking, search, budget)
+  config.toml         folder-scope の設定（除外、横断検索への参加、予算）
   scope.json          scope_id (init 時採番の ULID、以後不変) とこのフォルダ自身・子 .kio リンク
                       (旧称 folder.json は廃止)
   tool-lock.json      Adapter capability 記録 (cmd/url/auth は含めない)
@@ -303,7 +303,7 @@ view の存在は使わない。
 1. 管理対象は scope フォルダ **直下** のファイルに限る。サブフォルダ配下のファイルは、そのサブフォルダに `.kio` が存在するか否かに関わらず、親 `.kio` の管理対象に **ならない** (再帰包含は行わない)。
 2. サブフォルダは独立 scope の候補である。管理 root の index と watch は、現行 policy の範囲で
    空の子や直下の全ファイルが Ignore された子も含め、対象の全子フォルダに独立 scope を作り、各 scope を索引する。
-   子作成専用の debounce/SLA は設けず、完全照合の間隔は `watch run --reconcile-interval-seconds` で指定する。
+   子作成専用の debounce/SLA は設けず、完全照合は既定で 300 秒ごとに行う。
    独立 root、除外済み subtree、identity 不一致、
    symlink / junction / reparse point は子に採用しない。preview は親と作成予定の各 child の
    直下件数・bytes と全 scope 合計を表示する。VCS 管理ディレクトリのある root とその配下は
@@ -476,9 +476,7 @@ sampling              {temperature, top_p, top_k, max_tokens, seed}
 output_schema         期待する Markdown / JSON schema id とバージョン
 render_params         prepare 専用: {renderer_name, renderer_version, dpi, color_space, output_format}
                       (バイト列決定性に影響する全レンダリング設定 — [04-pipeline.md §2.1](04-pipeline.md))
-bbox_annotation       markdownize 専用: boolean — folder config `[markdownize].bbox_annotation` の
-                      実効値を採用時に畳み込む (値は出力に影響する — [07-adapter-spec.md §5.2](07-adapter-spec.md)、
-                      schema key は [10-operations.md §11.3](10-operations.md))
+bbox_annotation       Markdownize の図中テキスト注釈を表す。オンライン OCR では有効とし、profile hash に畳み込む。
 dimensions / distance / modality   embedding 専用
 input_construction    embedding 専用: chunk_filename_context_v1 等の入力構築規約
 embedding_semantics   embedding 専用: 明示的な canonical hash whitelist/schema の要素。
@@ -541,23 +539,17 @@ hash からの逆算・内容復元は保証しない** — toollock object の�
 
 ## 5.3 chunking_config_hash 計算規約
 
-chunk 境界は Adapter ではなく core 側の chunking 設定 (`.kio/config.toml [chunking]`、§11) で決まるため、`tool_profile_hash` には畳み込まれない。chunk / embedding の世代判定用に独立の hash を持つ:
+chunk 境界は Kio 内部の分割規則で決まる。chunk / embedding の世代判定用に独立の hash を持つ。
 
 ```text
 chunking_config_hash = "sha256:" + base16(sha256(JCS({
-  spec_version: <int — 現在値 = 1>,
-  strategy: <effective [chunking].strategy — 既定 "heading">,
-  max_chars: <effective [chunking].max_chars — 既定 6000>,
-  unicode_version: <slug 正規化に用いる Unicode (UCD) 版 — 04 §4.1 の固定文字集合と連動。
-                    版差は config 変更として現れる。**省略不可 (default なし)**。
-                    property は UCD の Script (Script_Extensions は使わない)>
+  spec_version: 1,
+  strategy: "heading",
+  max_chars: 6000
 })))
 ```
 
-- 対象は `[chunking]` 配下の **chunk 境界に影響する全キー**。キーを追加したら `spec_version` を bump する。**キー不変のまま境界を変える分割意味論の改訂 ([04-pipeline.md §4.1](04-pipeline.md) の決定規則の変更) も bump の対象** — hash 変化が §4.6 の再 chunk を発火する (2026-07 の決定規則明文化は実装・store 公開前の定義確定であり bump しない — 08 の schema_version 規約と同型)
-- デフォルト値も明示的に畳み込む (キー省略と明示指定を識別しない)
-- `unicode_version` は **`kio init` が採用 UCD 版 (現在の既定 = 17.0.0 — §11 の設定例と同一。実装が同梱する UCD 版と常に一致させる) を config へ明示記録する** ([06-cli-spec.md §1](06-cli-spec.md) の init 仕様・[10-operations.md §11.3](10-operations.md) の schema required も同旨)。これを欠く config は schema error / fail-closed とし、同梱版で読み替えたり次回書込みで補完したりしない
-  (「省略不可・default なし」の充足手段 — 以後の版変更は config 変更として本節の世代判定に乗る)
+- 分割の意味論を変える場合は、世代を区別するため `spec_version` を更新する。slug の正規化には実装に同梱した Unicode の文字集合を使う。
 - これは同一性 hash であり、identity には使わない。chunk identity は §8.1 のとおり `(raw_hash, tool_profile_hash, gen, unit_key, unit_content_hash, heading_path, section_id, byte_start, byte_end)` とする。`unit_content_hash` は exact Markdown bytes の hash なので同一 gen の本文変更を分離しつつ、同一本文の再取り込みでは identity を維持する。`chunking_config_hash` は chunk の**世代**を表すメタデータに留める
 
 # 6. Up_to_date 判定
@@ -1147,17 +1139,6 @@ Markdownize / Embedding は Kio 組込み Adapter を使う。`cmd` / `args` に
 participates_in_global_search = true
 [embedding]
 external_send = "text_and_images" # 既定。もう一つの値は text_only
-[chunking]
-strategy = "heading"
-max_chars = 6000
-# max_chars の計数単位 = Unicode scalar value (code point)。分割規則は 04-pipeline.md §4.1
-# [chunking] の変更は chunking_config_hash (§5.3) の変化として検出され、
-# chunk / embedding のみ再生成される (再 Markdownize しない)。規則は 04-pipeline.md §4.6
-unicode_version = "17.0.0"  # slug 正規化の UCD 版 (§5.3 — 省略不可・default なし。実装が同梱する UCD 版と一致させる)
-[markdownize.incremental]
-enabled = true
-threshold = 0.30
-max_consecutive = 5
 [budget]                   # folder cap (任意の追加制限)。device cap との判定は 04-pipeline.md §5.4
 monthly_usd_cap = 10.0
 [gc]

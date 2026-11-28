@@ -742,32 +742,6 @@ fn qa32_bbox_annotation_toggle_changes_tool_profile_hash() {
     );
 }
 
-/// QA33 (arbitration #4): `[markdownize] bbox_annotation = true` (the spec's
-/// literal flat-key TOML example, 07 §5.2) is accepted by config.schema.json
-/// and honored by `kio index`; a stale nested
-/// `[markdownize.bbox_annotation] enabled = true` shape is now a schema
-/// error (type mismatch: boolean expected, object found).
-#[test]
-fn qa33_bbox_annotation_flat_key_is_accepted_nested_shape_is_rejected() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.md"), "# Doc\n\nbody text.\n").unwrap();
-    init(&dir);
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[markdownize]\nbbox_annotation = false\n",
-    )
-    .unwrap();
-    json_success(&dir, &["status"]);
-
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[markdownize.bbox_annotation]\nenabled = false\n",
-    )
-    .unwrap();
-    let err = json_failure(&dir, &["status"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
-}
-
 /// QA35 [regression-lock]: `tool_lock_hash` folds only the role-specific
 /// canonical fields (`tool_id`+`profile_hash`, embedding also
 /// `+dimensions+distance+modality`) — `capabilities` (markdown) and `mode`
@@ -801,28 +775,6 @@ fn qa35_tool_lock_hash_ignores_capabilities_and_mode() {
         tool_lock_hash(&base).unwrap(),
         tool_lock_hash(&changed).unwrap()
     );
-}
-
-// ===========================================================================
-// §R include_neighbors removal (U94/U143, QA61)
-// ===========================================================================
-
-/// QA61 (arbitration #7): `markdownize.incremental.include_neighbors` was
-/// removed from config.schema.json entirely — even the old documented
-/// default (1) is now an unknown-key schema error, not a silent no-op
-/// accept.
-#[test]
-fn qa61_include_neighbors_key_removed_from_schema() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.md"), "# Doc\n\nbody text.\n").unwrap();
-    init(&dir);
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[markdownize.incremental]\ninclude_neighbors = 1\n",
-    )
-    .unwrap();
-    let err = json_failure(&dir, &["status"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 }
 
 // ===========================================================================

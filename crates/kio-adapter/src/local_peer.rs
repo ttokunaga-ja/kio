@@ -94,7 +94,7 @@ impl LocalEndpoint {
         if !ca_pem_path.is_absolute() {
             return Err(config_error(
                 "KIO-E-LOCAL-PEER-CA-PATH-001",
-                "adapter.policy.offline_api.ca_pem_path must be an absolute path",
+                "local HTTPS CA must have an absolute path",
             ));
         }
         // Construction is also a fail-closed validation boundary.  The agent
@@ -293,7 +293,7 @@ fn trust_changed(path: &Path) -> AdapterError {
     config_error(
         "KIO-E-LOCAL-PEER-TRUST-CHANGED-001",
         format!(
-            "adapter.policy.offline_api.ca_pem_path changed after runtime trust capture: {}",
+            "local HTTPS CA changed after runtime trust capture: {}",
             path.display()
         ),
     )

@@ -115,7 +115,7 @@ use std::collections::BTreeSet;
 
 /// Groups carried by one embedding batch job. Well under the adapter's inline
 /// bounds (`MAX_INLINE_REQUESTS` = 2048, 16 MiB serialized), leaving room for
-/// long chunks: 6,000 chars max per chunk (`[chunking] max_chars`) × 512 ≈ 3 MB
+/// long chunks: 6,000 chars max per chunk × 512 ≈ 3 MB
 /// of text before JSON overhead.
 const EMBEDDING_BATCH_JOB_MAX_MEMBERS: usize = 512;
 

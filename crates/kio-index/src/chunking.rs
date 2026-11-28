@@ -12,9 +12,9 @@ use crate::{ChunkRow, IndexError, Result};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkingConfig {
     pub chunking_config_hash: String,
-    /// 03 §11 `[chunking] strategy` (MVP は "heading" のみ)
+    /// Chunk generation strategy (03 §5.3).
     pub strategy: String,
-    /// 03 §11 `[chunking] max_chars` (04 §4.1 の分割規則の閾値)
+    /// Maximum Unicode scalar values per chunk (04 §4.1).
     pub max_chars: u64,
 }
 
@@ -38,11 +38,12 @@ pub struct ChunkingInput {
 }
 
 pub fn default_chunking_config() -> Result<ChunkingConfig> {
-    let hash = chunking_config_hash("heading", 6000)?;
+    let hash = kio_core::dag::default_chunking_config_hash()
+        .map_err(|error| IndexError::Contract(error.to_string()))?;
     Ok(ChunkingConfig {
         chunking_config_hash: hash,
-        strategy: "heading".to_owned(),
-        max_chars: 6000,
+        strategy: kio_core::dag::DEFAULT_CHUNKING_STRATEGY.to_owned(),
+        max_chars: kio_core::dag::DEFAULT_CHUNKING_MAX_CHARS,
     })
 }
 
