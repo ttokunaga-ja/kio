@@ -142,7 +142,7 @@ fn retained_config_compare_replace_preserves_document_and_refuses_stale_expected
     let repo = Repository::init(fixture.path()).unwrap();
     let initial = repo.read_config_document().unwrap();
     let replacement =
-        "# application-owned comment\n[chunking]\nstrategy = \"heading\"\nmax_chars = 123\n";
+        "# application-owned comment\n[scope]\nparticipates_in_global_search = false\n";
 
     repo.compare_replace_config_document(&initial, replacement)
         .unwrap();

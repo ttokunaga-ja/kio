@@ -27,7 +27,7 @@ fn watch_service_help_exposes_lifecycle_without_starting_a_native_service() {
 }
 
 #[test]
-fn watch_service_install_help_exposes_bounded_interval() {
+fn watch_service_install_help_hides_advanced_interval() {
     let home = support::canonical_tempdir();
     let output = Command::cargo_bin("kio")
         .unwrap()
@@ -37,7 +37,7 @@ fn watch_service_install_help_exposes_bounded_interval() {
         .unwrap();
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
-    assert!(help.contains("--reconcile-interval-seconds"));
+    assert!(!help.contains("--reconcile-interval-seconds"));
     assert!(help.contains("--replace"));
     assert!(help.contains("--yes"));
 }

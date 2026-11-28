@@ -180,7 +180,7 @@ fn model_status(
         return Ok(pin.response(
             path,
             ModelReadiness::Missing,
-            "model is not installed; run kio model install embeddinggemma-2",
+            "model is not installed; run kio model install",
             None,
         ));
     };

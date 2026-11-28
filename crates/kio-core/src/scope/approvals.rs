@@ -124,7 +124,7 @@ pub(super) fn validate_scope_config_document(text: &str) -> Result<()> {
         toml::from_str(text).map_err(|error| KioError::schema(error.to_string()))?;
     let value = serde_json::to_value(&toml).map_err(|error| KioError::schema(error.to_string()))?;
     validate_json_schema(SchemaKind::Config, &value)?;
-    enforce_scope_config_semantics(&value)
+    enforce_config_semantics(&value)
 }
 
 pub(super) fn network_approvals_from_value(value: &Value) -> Result<Vec<Value>> {

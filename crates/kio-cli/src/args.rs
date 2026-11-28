@@ -118,7 +118,7 @@ pub(crate) enum WatchCommand {
     /// Run in the foreground; uses existing local adapters and grants no egress permission.
     Run {
         /// Maximum interval between full content reconciliations, in seconds.
-        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        #[arg(long, hide = true, default_value_t = kio_app::watch::DEFAULT_RECONCILE_INTERVAL_SECONDS, value_parser = clap::value_parser!(u64).range(1..=86400))]
         reconcile_interval_seconds: u64,
     },
     /// Show the instance, backend health, and pending work without starting it.
@@ -139,7 +139,7 @@ pub(crate) struct WatchServiceArgs {
 pub(crate) enum WatchServiceCommand {
     /// Register a disabled-at-install-time per-user service.
     Install {
-        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        #[arg(long, hide = true, default_value_t = kio_app::watch::DEFAULT_RECONCILE_INTERVAL_SECONDS, value_parser = clap::value_parser!(u64).range(1..=86400))]
         reconcile_interval_seconds: u64,
         /// Review and replace this user's existing service definition.
         #[arg(long)]
@@ -436,7 +436,7 @@ pub(crate) enum ModelCommand {
     Status,
     /// Download the pinned model or import it from a file.
     Install {
-        #[arg(value_enum)]
+        #[arg(value_enum, default_value = "embeddinggemma-2")]
         model: ModelName,
         #[arg(long, value_name = "FILE")]
         from: Option<PathBuf>,
@@ -1207,6 +1207,25 @@ mod tests {
         let cli = Cli::try_parse_from(["kio", "status", "--json"]).unwrap();
         assert!(cli.json);
         assert!(matches!(cli.command, Command::Status));
+    }
+
+    #[test]
+    fn model_install_accepts_implicit_eg2_and_rejects_unknown_models() {
+        for args in [
+            &["kio", "model", "install"][..],
+            &["kio", "model", "install", "embeddinggemma-2"][..],
+            &[
+                "kio",
+                "model",
+                "install",
+                "--from",
+                "model.bin",
+                "--offline",
+            ][..],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+        assert!(Cli::try_parse_from(["kio", "model", "install", "unknown"]).is_err());
     }
 
     #[test]

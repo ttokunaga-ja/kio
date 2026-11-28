@@ -19,6 +19,10 @@ pub const TREE_ENTRY_WARNING_THRESHOLD: usize = 10_000;
 pub const DEFAULT_CHUNKING_STRATEGY: &str = "heading";
 pub const DEFAULT_CHUNKING_MAX_CHARS: u64 = 6_000;
 
+pub fn default_chunking_config_hash() -> Result<String> {
+    chunking_config_hash(DEFAULT_CHUNKING_STRATEGY, DEFAULT_CHUNKING_MAX_CHARS)
+}
+
 /// Hash the canonical current chunking configuration.  This lives in core
 /// because both tree construction and index chunking must name exactly the
 /// same immutable configuration object.
@@ -228,7 +232,7 @@ pub fn build_tree(
     root: &crate::disk_records::RecordStageRoot,
     entries: impl IntoIterator<Item = TreeEntry>,
 ) -> Result<TreeObject> {
-    let config_hash = chunking_config_hash(DEFAULT_CHUNKING_STRATEGY, DEFAULT_CHUNKING_MAX_CHARS)?;
+    let config_hash = default_chunking_config_hash()?;
     build_tree_with_chunking_config(root, entries, config_hash)
 }
 

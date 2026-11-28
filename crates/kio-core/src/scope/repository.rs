@@ -461,7 +461,7 @@ impl Repository {
         let json_value =
             serde_json::to_value(&value).map_err(|err| KioError::schema(err.to_string()))?;
         validate_json_schema(SchemaKind::Config, &json_value)?;
-        enforce_scope_config_semantics(&json_value)?;
+        enforce_config_semantics(&json_value)?;
         let text = toml::to_string(&value).map_err(|err| KioError::schema(err.to_string()))?;
         self.replace_metadata("config.toml", text.as_bytes())
     }

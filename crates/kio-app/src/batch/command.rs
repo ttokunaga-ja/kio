@@ -20,7 +20,6 @@ use crate::historical_reindex::retained_history_instances;
 use crate::index::chunk_ledger::ensure_purge_epoch_initialized;
 use crate::index::chunk_ledger::sqlite_path;
 use crate::index::pipeline::online_markdownize_profile;
-use crate::index::pipeline::online_markdownize_profile_for;
 use crate::index::pipeline::online_output_ref;
 use crate::invocation::Invocation;
 use crate::ledger_access::SYNC_RESEND_AUTHORIZED_REASON;
@@ -229,7 +228,7 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
     // N1: a Tier B online hold is only lifted by an explicit `--send-secrets`
     // approval, never by a plain `batch resume`. Without this, resume's
     // Paused -> Pending flip would silently un-hold the candidate-secret task.
-    let online_profile = online_markdownize_profile_for(&repo)?;
+    let online_profile = online_markdownize_profile();
     let secrets_approved = markdown_ready
         && secrets_send_approved(
             adapter_settings,
@@ -1184,7 +1183,7 @@ fn run_batch_resend_unknown(
             "--resend-unknown selector does not belong to the current repository scope",
         ));
     }
-    let markdown_profile = online_markdownize_profile_for(repo)?;
+    let markdown_profile = online_markdownize_profile();
     let embedding_profile = embedding_execution(adapter_settings, ctx.control)
         .map(|execution| declared_embedding_profile(adapter_settings, execution))
         .transpose()?;
@@ -1815,7 +1814,7 @@ pub(crate) fn reenqueue_resource_limited_tasks(
             if task.reservation_id.is_some() {
                 // Batch recovery collects the existing job; it must never create
                 // a fresh call merely because the local collect stage was held.
-                let profile = online_markdownize_profile_for(repo)?;
+                let profile = online_markdownize_profile();
                 let key = crate::ledger_access::task_ledger_key(
                     &repo.scope_identity()?.scope_id,
                     "markdownize",

@@ -223,7 +223,7 @@ fn configured_profile(
                 repo.control(),
             ) {
                 Some(execution) => kio_adapter::local_ocr_markdownize::profile_for(execution),
-                None => crate::index::pipeline::online_markdownize_profile_for(repo)?,
+                None => crate::index::pipeline::online_markdownize_profile(),
             };
             (profile.adapter_id, profile.tool_profile_hash)
         }

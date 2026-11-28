@@ -878,85 +878,6 @@ fn ct4_timetravel_016_historical_reindex_keeps_ancestor_introduction_for_unchang
 }
 
 #[test]
-fn ct4_timetravel_017_historical_reindex_introduces_config_transition_at_descendant() {
-    let dir = canonical_tempdir();
-    init(&dir);
-
-    fs::write(
-        dir.path().join("config-transition.md"),
-        "# Config transition\n\nconfigtransitionfixture unchanged normalized identity\n",
-    )
-    .unwrap();
-    let c1 = index_at(&dir, "2026-07-12T00:00:00Z")["commit_hash"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    // Keep the normalized identity untouched but bind C2 to a new chunking
-    // configuration.  That composite (identity, config B) relation begins at
-    // C2; borrowing C1/config A would make the new association unreachable.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 48\n",
-    )
-    .unwrap();
-    let config_b = kio_index::chunking::chunking_config_hash("heading", 48).unwrap();
-    let repo = Repository::open(dir.path()).unwrap();
-    let c1_object = repo.read_commit(&c1).unwrap();
-    let store = ObjectStore::new(repo.kio_dir());
-    let mut c2_tree = repo.read_tree(&c1_object.tree).unwrap();
-    c2_tree.chunking_config_hash = config_b.clone();
-    let c2_tree_hash = store
-        .write_json(ObjectKind::Tree, &serde_json::to_value(&c2_tree).unwrap())
-        .unwrap()
-        .0;
-    let c2 = write_commit(
-        &store,
-        &synthetic_commit(
-            c2_tree_hash,
-            Some(c1),
-            "2026-07-12T01:00:00Z",
-            "same normalized identity under config B",
-            c1_object.tool_lock_hash,
-            CommitType::Manual,
-        ),
-    );
-
-    // A new publication cannot introduce an unpublished descendant.
-    let ledger = dir.path().join(".kio/index/chunks.jsonl");
-    let before = fs::read(&ledger).unwrap();
-    let error = json_failure(&dir, &["reindex", "--at", &c2], 2);
-    assert_eq!(error["error_code"], "KIO-E-CONFIG-SCHEMA-001");
-    assert_eq!(fs::read(&ledger).unwrap(), before);
-
-    // Publish a later tip so C2 is a genuinely retained historical commit.
-    let transition = repo.read_commit(&c2).unwrap();
-    let c3 = write_commit(
-        &store,
-        &synthetic_commit(
-            transition.tree,
-            Some(c2.clone()),
-            "2026-07-12T02:00:00Z",
-            "published tip",
-            transition.tool_lock_hash,
-            CommitType::Manual,
-        ),
-    );
-    let head_path = dir.path().join(".kio/HEAD");
-    fs::write(&head_path, format!("{c3}\n")).unwrap();
-    json_success(&dir, &["reindex", "--at", &c2]);
-    assert_eq!(fs::read_to_string(head_path).unwrap().trim(), c3);
-    let publications = fs::read_to_string(dir.path().join(".kio/index/chunks.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|row| row["event"] == "publication" && row["chunking_config_hash"] == config_b)
-        .map(|row| row["introduction_commit"].as_str().unwrap().to_owned())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(publications, BTreeSet::from([c2]));
-}
-
-#[test]
 fn ct4_timetravel_018_historical_reindex_keeps_one_linear_introduction_through_copy_and_delete() {
     let dir = canonical_tempdir();
     init(&dir);
@@ -1695,16 +1616,30 @@ fn ct4_timetravel_011_historical_reindex_rejects_config_drift_without_mutation()
         .unwrap();
     let c1_raw = c1_entry.raw_hash.clone();
     let c2_raw = c2_entry.raw_hash.clone();
-    let head_before = fs::read(dir.path().join(".kio/HEAD")).unwrap();
 
-    // Adapter approval is durable scope metadata, separate from the chunking
-    // configuration rewritten below.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 48\n",
-    )
-    .unwrap();
-    let current_config = kio_index::chunking::chunking_config_hash("heading", 48).unwrap();
+    let current_config = kio_core::dag::default_chunking_config_hash().unwrap();
+    let store = ObjectStore::new(repo.kio_dir());
+    let mut unsupported_tree = repo
+        .read_tree(&repo.read_commit(&c1).unwrap().tree)
+        .unwrap();
+    unsupported_tree.chunking_config_hash =
+        kio_core::dag::chunking_config_hash("heading", 48).unwrap();
+    let unsupported_tree = store
+        .write_json(
+            ObjectKind::Tree,
+            &serde_json::to_value(&unsupported_tree).unwrap(),
+        )
+        .unwrap()
+        .0;
+    let mut unsupported = repo.read_commit(&c1).unwrap();
+    unsupported.tree = unsupported_tree;
+    unsupported.parent = Some(c1.clone());
+    let unsupported = write_commit(&store, &unsupported);
+    let mut tip = repo.read_commit(&c2).unwrap();
+    tip.parent = Some(unsupported.clone());
+    let tip = write_commit(&store, &tip);
+    fs::write(dir.path().join(".kio/HEAD"), format!("{tip}\n")).unwrap();
+    let head_before = fs::read(dir.path().join(".kio/HEAD")).unwrap();
     let count_associations = |raw_hash: &str| -> i64 {
         let conn = Connection::open(dir.path().join(".kio/index/sqlite.db")).unwrap();
         conn.query_row(
@@ -1717,8 +1652,8 @@ fn ct4_timetravel_011_historical_reindex_rejects_config_drift_without_mutation()
         )
         .unwrap()
     };
-    assert_eq!(count_associations(&c1_raw), 0);
-    assert_eq!(count_associations(&c2_raw), 0);
+    assert!(count_associations(&c1_raw) > 0);
+    assert!(count_associations(&c2_raw) > 0);
 
     // A historical tree binds the exact config that created its associations.
     // The hash alone is not a reversible descriptor for a different live
@@ -1729,14 +1664,14 @@ fn ct4_timetravel_011_historical_reindex_rejects_config_drift_without_mutation()
     let sqlite_path = dir.path().join(".kio/index/sqlite.db");
     let chunks_before = fs::read(&chunks_path).unwrap();
     let sqlite_before = fs::read(&sqlite_path).unwrap();
-    let output = json_failure(&dir, &["reindex", "--at", &c1], 2);
+    let output = json_failure(&dir, &["reindex", "--at", &unsupported], 2);
     assert_eq!(output["error_code"], "KIO-E-CONFIG-USAGE-001");
     assert_eq!(fs::read(&chunks_path).unwrap(), chunks_before);
     assert_eq!(fs::read(&sqlite_path).unwrap(), sqlite_before);
 
     assert_eq!(fs::read(dir.path().join(".kio/HEAD")).unwrap(), head_before);
-    assert_eq!(count_associations(&c1_raw), 0);
-    assert_eq!(count_associations(&c2_raw), 0);
+    assert!(count_associations(&c1_raw) > 0);
+    assert!(count_associations(&c2_raw) > 0);
 
     let selected_search = json_success(
         &dir,

@@ -8,7 +8,7 @@ use crate::embedding::admission::embedding_transport_allowed;
 use crate::grants;
 use crate::index::pipeline::active_markdown_adapter;
 use crate::index::pipeline::offline_output_ref;
-use crate::index::pipeline::online_markdownize_profile_for;
+use crate::index::pipeline::online_markdownize_profile;
 use crate::index::pipeline::online_output_ref;
 use crate::ledger_access::RETIRED_NON_LIVE;
 use crate::object_persistence::adapter_to_kio;
@@ -54,7 +54,7 @@ pub(crate) fn persistent_network_allowed(
     }
     let profile = match active_local_ocr_execution_with_control(adapter_settings, repo.control()) {
         Some(execution) => kio_adapter::local_ocr_markdownize::profile_for(execution),
-        None => online_markdownize_profile_for(repo)?,
+        None => online_markdownize_profile(),
     };
     persistent_network_allowed_for(
         adapter_settings,
@@ -356,7 +356,7 @@ pub(crate) fn active_markdownize_profile_for(
         .map_err(adapter_to_kio)?;
     match active_local_ocr_execution_with_control(adapter_settings, repo.control()) {
         Some(execution) => Ok(kio_adapter::local_ocr_markdownize::profile_for(execution)),
-        None => online_markdownize_profile_for(repo),
+        None => Ok(online_markdownize_profile()),
     }
 }
 
@@ -468,7 +468,7 @@ pub(crate) fn record_quarantine_candidates(
                         Some(execution) => {
                             kio_adapter::local_ocr_markdownize::profile_for(execution)
                         }
-                        None => online_markdownize_profile_for(repo)?,
+                        None => online_markdownize_profile(),
                     };
                 secrets_send_approved(
                     adapter_settings,

@@ -581,11 +581,6 @@ fn setup_batch_task(device: &Device, options: &FailureOptions) -> Result<(), Acc
     copy_fixture(device, options)?;
     release_ok(options, device, &["init"])?;
     release_ok(options, device, &["ledger", "init"])?;
-    fs::write(
-        device.scope.join(".kio/config.toml"),
-        "[markdownize]\nbbox_annotation = false\n",
-    )
-    .map_err(io)?;
     debug_ok(
         options,
         device,

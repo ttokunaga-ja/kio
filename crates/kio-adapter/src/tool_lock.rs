@@ -1329,7 +1329,7 @@ impl AdapterRuntimeSettings {
             .ok_or_else(|| AdapterError::LocalPeerConfig {
                 code: "KIO-E-LOCAL-PEER-CA-PATH-001",
                 message:
-                    "adapter.policy.offline_api.ca_pem_path is required for an offline_api adapter"
+                    "HTTPS offline_api requires a managed CA; run kio adapter trust register --ca-pem ABSOLUTE_PEM --yes"
                         .to_owned(),
             })
     }

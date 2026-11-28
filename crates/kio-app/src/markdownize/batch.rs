@@ -1,7 +1,7 @@
 use crate::batch::command::provider_task_ledger_key;
 use crate::embedding::admission::lane_adjusted_pricing;
 use crate::embedding::batch::batch_provider_scope_matches;
-use crate::index::pipeline::online_markdownize_profile_for;
+use crate::index::pipeline::online_markdownize_profile;
 use crate::index::pipeline::online_output_ref;
 use crate::ledger_access::RETIRED_NON_LIVE;
 use crate::ledger_access::declared_billable_kind_strings;
@@ -176,8 +176,7 @@ pub(crate) fn markdownize_send_lane(
         (true, Some(RequestKind::Batch)) => MarkdownizeSendLane::Batch,
         (false, None) => MarkdownizeSendLane::Sync,
         // 2026-07-23 ruling: OCR spending is batch-only, WITHOUT a bbox
-        // carve-out — and bbox annotation defaults to ON
-        // (`effective_bbox_annotation_policy`), so a bbox exception here
+        // carve-out. Bbox annotation is enabled, so a bbox exception here
         // would silently keep production on the sync lane. `ocr_batch_body`
         // carries `bbox_annotation_format` exactly like the sync request.
         //
@@ -444,7 +443,7 @@ pub(crate) fn poll_batch_markdownize_jobs(
     let scope_id = repo.scope_identity()?.scope_id;
     let rows = batch_poll_candidates(ledger, &scope_id, "markdownize").map_err(pipeline_to_kio)?;
     if !rows.is_empty() {
-        let online_profile = online_markdownize_profile_for(repo)?;
+        let online_profile = online_markdownize_profile();
         let placeholder_ref = online_output_ref(&online_profile.adapter_id);
         let tasks = store.all().map_err(pipeline_to_kio)?;
         for row in rows {

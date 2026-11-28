@@ -1386,204 +1386,6 @@ fn ct3_reindex_002_existing_pointer_still_resolves_old_chunk_after_reindex() {
 }
 
 #[test]
-fn ct3_chunk_007_chunking_config_change_appends_new_generation_chunks() {
-    let dir = indexed_scope();
-    let before = line_count(dir.path().join(".kio/index/chunks.jsonl"));
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 25\n",
-    )
-    .unwrap();
-    json_success(&dir, &["index"]);
-    let after = line_count(dir.path().join(".kio/index/chunks.jsonl"));
-    assert!(after > before);
-}
-
-// CT3-CHUNK-007 (gap fill): the test above only checks that chunks.jsonl grew
-// (append-only), never the "検索対象は現行 chunking_config_hash の chunk のみ"
-// clause (04 §4.4/§4.6, K8). The stale-generation chunk row must survive on
-// disk but stop being served by search once a newer chunking_config_hash
-// generation exists for the same content.
-#[test]
-fn ct3_chunk_007_search_only_serves_current_chunking_config_generation() {
-    let dir = indexed_scope();
-    let before = json_success(&dir, &["search", "トークン TTL 3600"]);
-    let stale_chunk_hash = first_result(&before)["chunk_hash"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    // A much smaller max_chars forces this section to actually re-split, so the
-    // new generation's chunk_hash (byte_start/byte_end shift) differs from the
-    // stale one — this isn't a same-hash no-op reindex.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 10\n",
-    )
-    .unwrap();
-    json_success(&dir, &["index"]);
-
-    let after = json_success(&dir, &["search", "トークン TTL 3600"]);
-    let after_hashes = chunk_hash_set(&after);
-    assert!(
-        !after_hashes.is_empty(),
-        "new-generation chunks must remain searchable"
-    );
-    assert!(
-        !after_hashes.contains(&stale_chunk_hash),
-        "stale chunking_config_hash generation leaked into search results"
-    );
-    // The stale row genuinely still exists on disk (append-only, CT3-CHUNK-008),
-    // it just must not be served by search.
-    let jsonl = fs::read_to_string(dir.path().join(".kio/index/chunks.jsonl")).unwrap();
-    assert!(
-        jsonl.contains(&stale_chunk_hash),
-        "stale chunk row must not be deleted from disk"
-    );
-}
-
-#[test]
-fn ct4_current_config_association_is_added_for_deleted_history() {
-    let dir = canonical_tempdir();
-    fs::write(
-        dir.path().join("historical.md"),
-        "# Historical\n\nretained-history-config-fixture\n",
-    )
-    .unwrap();
-    kio(&dir, &["init"]).assert().success();
-    json_success(&dir, &["index"]);
-
-    let db_path = dir.path().join(".kio/index/sqlite.db");
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let historical_chunk: String = conn
-        .query_row(
-            "SELECT chunk_id FROM chunks
-             WHERE text LIKE '%retained-history-config-fixture%' LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    drop(conn);
-
-    fs::remove_file(dir.path().join("historical.md")).unwrap();
-    json_success(&dir, &["index"]);
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 5999\n",
-    )
-    .unwrap();
-    json_success(&dir, &["index"]);
-
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let current_config: String = conn
-        .query_row(
-            "SELECT chunking_config_hash
-             FROM chunk_config_generations
-             ORDER BY association_rowid DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let current_association_count: u64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM chunk_config_generations
-             WHERE chunk_id = ?1 AND chunking_config_hash = ?2",
-            rusqlite::params![historical_chunk, current_config],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        current_association_count, 1,
-        "a config-preserving boundary must append a current-config association even when the normalized instance is historical-only"
-    );
-    assert_eq!(
-        conn.query_row(
-            "SELECT COUNT(*) FROM chunks WHERE chunk_id = ?1",
-            rusqlite::params![historical_chunk],
-            |row| row.get::<_, u64>(0),
-        )
-        .unwrap(),
-        1,
-        "the immutable chunk row is shared by both config generations"
-    );
-}
-
-#[test]
-fn ct4_historical_only_current_config_chunks_enqueue_embeddings() {
-    let dir = canonical_tempdir();
-    fs::write(
-        dir.path().join("historical.md"),
-        "# Historical\n\nretained embedding history alpha bravo charlie delta echo\n",
-    )
-    .unwrap();
-    kio(&dir, &["init"]).assert().success();
-    json_success_embed(&dir, "mock", &["index", "--yes"]);
-    let conn = rusqlite::Connection::open(dir.path().join(".kio/index/sqlite.db")).unwrap();
-    let historical_raw: String = conn
-        .query_row(
-            "SELECT raw_hash FROM chunks WHERE text LIKE '%retained embedding history%' LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    drop(conn);
-
-    fs::remove_file(dir.path().join("historical.md")).unwrap();
-    json_success_embed(&dir, "mock", &["index", "--yes"]);
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 24\n",
-    )
-    .unwrap();
-    json_success_embed(&dir, "mock", &["index", "--yes"]);
-
-    let conn = rusqlite::Connection::open(dir.path().join(".kio/index/sqlite.db")).unwrap();
-    let current_config: String = conn
-        .query_row(
-            "SELECT chunking_config_hash FROM chunk_config_generations
-             ORDER BY association_rowid DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let mut statement = conn
-        .prepare(
-            "SELECT c.chunk_id FROM chunks c
-             WHERE c.raw_hash = ?1
-               AND EXISTS (
-                   SELECT 1 FROM chunk_config_generations cg
-                   WHERE cg.chunk_id = c.chunk_id AND cg.chunking_config_hash = ?2
-               )",
-        )
-        .unwrap();
-    let historical_current_ids = statement
-        .query_map(rusqlite::params![historical_raw, current_config], |row| {
-            row.get::<_, String>(0)
-        })
-        .unwrap()
-        .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()
-        .unwrap();
-    assert!(!historical_current_ids.is_empty());
-
-    let status = json_success_embed(&dir, "mock", &["status"]);
-    let task_chunk_ids = tasks_of_type(&status, "embedding")
-        .into_iter()
-        .map(|task| {
-            EmbeddingWorkKey::parse(task["output_ref"].as_str().unwrap())
-                .expect("embedding task must bind a chunk and contextual embedding identity")
-                .chunk_id()
-                .to_owned()
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    for chunk_id in historical_current_ids {
-        assert!(
-            task_chunk_ids.contains(&chunk_id),
-            "every retained historical current-config chunk needs an embedding task: {status}"
-        );
-    }
-}
-
-#[test]
 fn ct4_rebuild_rederives_historical_tree_projection_from_cas() {
     let dir = canonical_tempdir();
     fs::write(dir.path().join("cached.md"), "# C1\n\nfirst snapshot\n").unwrap();
@@ -5621,47 +5423,6 @@ fn is_budget_paused(status: &Value, ty: &str) -> bool {
         .any(|task| task["status"] == "paused" && task["fallback_reason"] == "budget_exceeded")
 }
 
-// Scenario (a) — L1: a chunking-config change + `reindex --force` re-embeds the
-// new generation (docs/06 "reindex = 再 normalize / 再 embedding"). The smaller
-// max_chars re-splits sections into chunks with fresh text (new text_hash), so
-// no content vector can be reused — the enrichment must issue real embeddings.
-// Before L1 the rebuild never called enrichment, so the new generation carried
-// no embeddings and `index_status` falsely read fully enriched.
-#[test]
-fn ct3_l1_reindex_enriches_new_generation_embeddings() {
-    let dir = indexed_scope_embed("mock");
-    let before = tasks_of_type(&json_success_embed(&dir, "mock", &["status"]), "embedding").len();
-    assert!(before > 0, "initial index must have embedding tasks");
-
-    // Force a genuine re-split so the new chunks have text unseen by the embedding
-    // store (otherwise the DB rebuild would reuse content vectors by text_hash).
-    // QA21 (docs/07-adapter-spec.md §3): the
-    // network-approval gate's positive condition needs
-    // `[adapter.policy].allow_network = true` to remain SET after this
-    // wholesale config.toml rewrite (unset/lost = gate not established) —
-    // `indexed_scope_embed`'s earlier dedicated adapter grant set it, so this
-    // full overwrite must carry it forward explicitly or the scope silently
-    // loses its persisted opt-in.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 10\n[adapter.policy]\nallow_network = true\n",
-    )
-    .unwrap();
-    let out = json_success_embed(&dir, "mock", &["reindex", "--regenerate", "--yes"]);
-    assert_eq!(out["status"], "reindexed");
-
-    let status = json_success_embed(&dir, "mock", &["status"]);
-    let emb = tasks_of_type(&status, "embedding");
-    assert!(
-        emb.len() > before,
-        "reindex must enqueue embeddings for the new generation (L1): {status}"
-    );
-    assert!(
-        emb.iter().all(|task| task["status"] == "done"),
-        "opted-in reindex must embed the new generation, not leave it pending: {status}"
-    );
-}
-
 // Scenario (a) — L1 offline: with the embedding adapter configured but NOT
 // opted-in, `reindex` must still enqueue the new generation's embedding tasks so
 // `index_status` surfaces them as pending. Before L1 no tasks were created and
@@ -6968,7 +6729,7 @@ fn n2_manual_snapshot_excludes_tier_a() {
     );
 }
 
-// (c) / N3: errors.jsonl must mask the `path` field under redact_logs (default on).
+// (c) / N3: errors.jsonl must mask the `path` field under the log redaction policy.
 #[test]
 fn n3_errors_jsonl_redacts_path() {
     let dir = canonical_tempdir();
@@ -6980,7 +6741,7 @@ fn n3_errors_jsonl_redacts_path() {
     let last: Value = serde_json::from_str(errors.lines().last().unwrap()).unwrap();
     assert_eq!(
         last["context"]["path"], "[redacted]",
-        "errors.jsonl must redact path under redact_logs: {last}"
+        "errors.jsonl must redact path : {last}"
     );
 }
 
@@ -7433,7 +7194,7 @@ fn p1_batch_resume_rejects_out_of_scope_task_input_path() {
     }
 }
 
-/// P4: with `redact_logs` (default true), a corrupt store file error must not
+/// P4: with log redaction, a corrupt store file error must not
 /// leak the scope's absolute path into errors.jsonl — neither in the context
 /// (N3) nor in the message (the P4 gap: the `corrupt store file at {path}`
 /// Display embedded the path verbatim).
@@ -8584,9 +8345,7 @@ fn gen_dir_under(units_root: &Path) -> Option<std::path::PathBuf> {
 }
 
 // ===========================================================================
-// R12-2: [adapter.policy] documented keys — schema accepts the 8 documented keys
-// (was: 7 of 8 rejected -> scope/device brick), non-default UNIMPLEMENTED values
-// are loudly rejected, redact_logs is actually wired, max_input_bytes gates input.
+// Adapter configuration and prepared-input limits.
 // ===========================================================================
 
 // docs/07 §7 block (every key at its documented default) must let ALL commands run
@@ -8596,16 +8355,7 @@ fn r12_2_adapter_policy_full_default_block_all_commands_ok() {
     let dir = indexed_scope();
     fs::write(
         dir.path().join(".kio/config.toml"),
-        "\
-         [adapter.policy]\n\
-         allow_network = false\n\
-         allowed_scope = \".\"\n\
-         max_input_bytes = 104857600\n\
-         timeout_seconds = 300\n\
-         redact_logs = true\n\
-         store_request_body = false\n\
-         store_response_body = false\n\
-         require_command_confirmation = true\n",
+        "[adapter.policy]\nallow_network = false\nmax_input_bytes = 104857600\n",
     )
     .unwrap();
     // status and search both open the repo (schema + semantic validation) — both
@@ -8614,51 +8364,6 @@ fn r12_2_adapter_policy_full_default_block_all_commands_ok() {
     assert!(status.get("scope_path").is_some());
     let search = json_success(&dir, &["search", "トークン TTL"]);
     assert!(!search["results"].as_array().unwrap().is_empty());
-}
-
-// A non-default value for an UNIMPLEMENTED enforcement key is a loud
-// KIO-E-CONFIG-NOT-IMPLEMENTED-001 (exit 1), not a silent accept.
-#[test]
-fn r12_2_allowed_scope_non_default_is_loud_rejected() {
-    let dir = indexed_scope();
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\nallowed_scope = \"sub\"\n",
-    )
-    .unwrap();
-    let err = json_failure(&dir, &["status"], 1);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-NOT-IMPLEMENTED-001");
-}
-
-#[test]
-fn r12_2_store_request_body_true_is_loud_rejected() {
-    let dir = indexed_scope();
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\nstore_request_body = true\n",
-    )
-    .unwrap();
-    let err = json_failure(&dir, &["status"], 1);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-NOT-IMPLEMENTED-001");
-}
-
-#[test]
-fn r12_2_timeout_seconds_non_default_is_loud_rejected() {
-    let dir = indexed_scope();
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\ntimeout_seconds = 30\n",
-    )
-    .unwrap();
-    let err = json_failure(&dir, &["status"], 1);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-NOT-IMPLEMENTED-001");
-    // The documented default (300) is accepted.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[adapter.policy]\ntimeout_seconds = 300\n",
-    )
-    .unwrap();
-    json_success(&dir, &["status"]);
 }
 
 // A typo / unknown key under [adapter.policy] is a schema error (exit 2), distinct
@@ -8673,39 +8378,6 @@ fn r12_2_unknown_policy_key_is_schema_error() {
     .unwrap();
     let err = json_failure(&dir, &["status"], 2);
     assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
-}
-
-// redact_logs is finally reachable: user config `redact_logs = false` turns off the
-// errors.jsonl path masking (was permanently pinned to redacted because the schema
-// rejected the key before it could ever be read).
-#[test]
-fn r12_2_user_config_redact_logs_false_records_path() {
-    let dir = canonical_tempdir();
-    fs::write(dir.path().join("a.txt"), "hello").unwrap();
-    kio(&dir, &["init"]).assert().success();
-    // Device-global user config (XDG_CONFIG_HOME/kio/config.toml).
-    let user_cfg = dir.path().join(".test-config/kio");
-    fs::create_dir_all(&user_cfg).unwrap();
-    fs::write(
-        user_cfg.join("config.toml"),
-        "[adapter.policy]\nredact_logs = false\n",
-    )
-    .unwrap();
-    // Same corrupt-tasks trigger as n3_errors_jsonl_redacts_path -> errors.jsonl.
-    fs::write(dir.path().join(".kio/tasks.jsonl"), "{ not json\n").unwrap();
-    json_failure(&dir, &["status"], 4);
-    let errors = fs::read_to_string(dir.path().join(".test-data/kio/logs/errors.jsonl")).unwrap();
-    let last: Value = serde_json::from_str(errors.lines().last().unwrap()).unwrap();
-    assert_ne!(
-        last["context"]["path"], "[redacted]",
-        "redact_logs = false must record the real path: {last}"
-    );
-    assert!(
-        last["context"]["path"]
-            .as_str()
-            .is_some_and(|path| path.contains("tasks.jsonl")),
-        "path must be the real tasks.jsonl path: {last}"
-    );
 }
 
 // The external prepared-input cap does not constrain local extraction.
@@ -8729,7 +8401,7 @@ fn p0_external_input_cap_does_not_gate_local_extraction() {
 }
 
 // ===========================================================================
-// R12-1: [search.rrf] / [search.diversify] / [markdownize.incremental] were
+// R12-1: [search.rrf] / [search.diversify] were
 // documented + schema-valid but hardcoded at every call site (dead tuning knobs).
 // ===========================================================================
 
@@ -8858,25 +8530,6 @@ fn r12_1_multi_scope_config_is_wired_and_bounded() {
     write_scope_config(&dir, "[search.multi_scope]\nparallelism = 5\n");
     let error = json_failure(&dir, &["search", "sharedtoken"], 2);
     assert_eq!(error["error_code"], "KIO-E-CONFIG-SCHEMA-001");
-}
-
-// QA61 (1b46cbb5:tasks/step4b-contract-tests-p3a.md §R, arbitration #7): `include_neighbors`
-// was removed from config.schema.json entirely (it dropped out of the
-// documented config example with no implementation concept ever assigned,
-// R12-1) — ANY value (including the old documented default, 1) is now an
-// unknown-key schema error, superseding the old "1 is a no-op accept, other
-// values are NOT-IMPLEMENTED" behavior this test used to cover.
-#[test]
-fn qa61_incremental_include_neighbors_key_is_removed_from_schema() {
-    let dir = multi_chunk_scope();
-    for value in [1, 2] {
-        write_scope_config(
-            &dir,
-            &format!("[markdownize.incremental]\ninclude_neighbors = {value}\n"),
-        );
-        let err = json_failure(&dir, &["status"], 2);
-        assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
-    }
 }
 
 // ===========================================================================
@@ -16827,14 +16480,9 @@ fn p0_third_retirement_preserves_journal_when_record_stages_are_unavailable() {
 }
 
 #[test]
-fn p0_fourth_index_rebuild_preserves_large_chunk() {
+fn p0_fourth_index_rebuild_observes_internal_chunk_limit() {
     let dir = canonical_tempdir();
     json_success(&dir, &["init"]);
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[chunking]\nstrategy = \"heading\"\nmax_chars = 100000\n",
-    )
-    .unwrap();
     let body = "largechunkneedle ".repeat(5000);
     fs::write(dir.path().join("large.txt"), &body).unwrap();
     json_success(&dir, &["index", "--offline"]);
@@ -16842,7 +16490,7 @@ fn p0_fourth_index_rebuild_preserves_large_chunk() {
     let largest: i64 = conn
         .query_row("SELECT max(length(text)) FROM chunks", [], |row| row.get(0))
         .unwrap();
-    assert!(largest > 64 * 1024, "{largest}");
+    assert_eq!(largest, 6_000);
 }
 
 #[cfg(debug_assertions)]

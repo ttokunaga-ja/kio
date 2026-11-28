@@ -3,16 +3,18 @@
 ## v1 foreground watch
 
 ```text
-kio watch [--root <directory>] run [--reconcile-interval-seconds <1..86400>]
+kio watch [--root <directory>] run
 kio watch [--root <directory>] status
 kio watch [--root <directory>] stop
-kio watch [--root <directory>] service install [--replace] [--yes] [--reconcile-interval-seconds <1..86400>]
+kio watch [--root <directory>] service install [--replace] [--yes]
 kio watch [--root <directory>] service (start|stop|status|uninstall)
 ```
 
 `--root` は省略時に現在のディレクトリを使う。`run` は明示初期化した管理 root を対象に foreground で動作する。
 子 scope を直接指定した場合や管理権限を確認できない場合は起動しない。
 OS 通知、起動時照合、既定 300 秒ごとの完全照合を、手動 `index` と共通の処理へ渡す。
+短周期の照合を検証する際は、`run` と `service install` の上級者向け引数
+`--reconcile-interval-seconds <1..86400>` で間隔を指定できる。
 空の子・孫フォルダも対象で、Ignore と独立した nested root の境界を維持する。
 
 この実装の監視はローカル処理を行い、新規の外部送信承認や secret 承認を作らない。
@@ -222,8 +224,8 @@ purge は既存の purge 回復手順を使う。
 
 ```bash
 kio model status
-kio model install embeddinggemma-2 [--yes]
-kio model install embeddinggemma-2 --from <file> [--offline] [--yes]
+kio model install [embeddinggemma-2] [--yes]
+kio model install [embeddinggemma-2] --from <file> [--offline] [--yes]
 ```
 
 status は read-only で、取得・修復・同意・処理再開を起こさない。install は download または
@@ -333,7 +335,7 @@ stateを残し、ref不達objectを履歴authorityとして扱わない。
 
 **`kio diff` の差分種別**: raw / path の差分に加え、tree schema v2/v3 ([03-data-model.md §8](03-data-model.md)) が生む derived-only の変化 — `normalize_manifest_changed` (unit の failed → done 完成を含む) / `chunking_config_changed` / `chunk_set_changed` (公開 chunk 集合のみの変化) / `tool_lock_changed` (旧新 tool_lock_hash と変更 role) / `resurrection_published` (no-op 例外 (a) の publication commit — [05-runtime.md §8.1](05-runtime.md)) — を差分として表示する (`--json` も同種別を持つ)。derived-only commit を「差分なし」と表示してはならない。current tree の required field が欠落する場合は `unknown` へ縮退せず corruption / incompatible format として fail-closed にする。
 
-`kio init [path] [--independent] [--yes]` は指定フォルダ (省略時 = カレント) の `.kio` を 1 つだけ作成する (子孫には作らない)。自動子 scope mutation が RC 対象の platform では、子フォルダの `.kio` は `kio index` の探索が対象を検出した時点で必要に応じて生成される (**VCS repo root 配下には既定で生成しない**。既存子 scope を grandfather する分岐は置かない — [03-data-model.md §3](03-data-model.md))。この結果、深いフォルダ木では scope 数が多くなる。`kio search` のデフォルトが全 indexed scope 横断である ([05-runtime.md §1.8](05-runtime.md)) のはこの帰結を受けた設計である。また `kio init` は生成する `.kio/config.toml` の `[chunking] unicode_version` に実装同梱の UCD 版 (現在の既定 = 17.0.0) を明示記録する ([03-data-model.md §5.3](03-data-model.md) — 省略不可・default なし。schema でも required — [10-operations.md §11.3](10-operations.md))。
+`kio init [path] [--independent] [--yes]` は指定フォルダ (省略時 = カレント) の `.kio` を 1 つだけ作成する (子孫には作らない)。自動子 scope mutation が RC 対象の platform では、子フォルダの `.kio` は `kio index` の探索が対象を検出した時点で必要に応じて生成される (**VCS repo root 配下には既定で生成しない**。既存子 scope を grandfather する分岐は置かない — [03-data-model.md §3](03-data-model.md))。この結果、深いフォルダ木では scope 数が多くなる。`kio search` のデフォルトが全 indexed scope 横断である ([05-runtime.md §1.8](05-runtime.md)) のはこの帰結を受けた設計である。
 
 明示 root の `init` は中断後も同じ root に対してだけ再開する。初期化中の root は通常の管理操作で
 利用できず、既知の初期化記録と directory identity が一致しない `.kio`、旧形式、または unmanaged な非空 store は
@@ -914,7 +916,7 @@ Adapter 種別と契約は [07-adapter-spec.md](07-adapter-spec.md)。
 ```
 ~/.config/kio/tools.toml          tools.schema.json
 ~/.config/kio/config.toml         user-config.schema.json
-.kio/config.toml                  folder-config.schema.json
+.kio/config.toml                  config.schema.json
 .kio/scope.json                   scope.schema.json
 .kio/tool-lock.json               tool-lock.schema.json
 .kio/manifest.json                manifest.schema.json
@@ -955,6 +957,6 @@ errors.jsonl       error_code 付きの全エラー
 
 各行 JSON 必須フィールド: `ts, level, code, component, message, context`。日次ローテーション、保持 30 日 (config 上書き可 — 正規 key = `[observability] retention_days`、10-operations.md §11.3)。
 
-`redact_logs` のデフォルトは true (ログ全域。正本は [10-operations.md §11.6](10-operations.md))。true 時は `context` の `query`, `path`, `prompt` 等の機微フィールドをマスク。
+ログでは `context` の `query`, `path`, `prompt` 等の機微フィールドを常にマスクする ([10-operations.md §11.6](10-operations.md))。
 
 ---

@@ -21,8 +21,8 @@ use crate::cas::{
     is_hash, read_bounded_regular_file,
 };
 use crate::dag::{
-    CommitObject, CommitStats, CommitType, DEFAULT_CHUNKING_MAX_CHARS, DEFAULT_CHUNKING_STRATEGY,
-    NormalizeRef, TreeEntry, TreeObject, chunking_config_hash, is_materializable_direct_child,
+    CommitObject, CommitStats, CommitType, NormalizeRef, TreeEntry, TreeObject,
+    is_materializable_direct_child,
 };
 use crate::error::{IoResultExt, KioError, Result};
 use crate::gc::{SnapshotAutoBinding, SnapshotAutoStateBinding};
@@ -809,34 +809,6 @@ fn required_lock_integer(object: &Map<String, Value>, key: &str, field: &str) ->
         .ok_or_else(|| KioError::schema(format!("{key}.{field} must be an integer")))
 }
 
-/// R12-2 / R12-1: enforce the *semantics* of documented config keys that the JSON
-/// Schema can only type-check. A key whose value selects behavior Kio has not
-/// implemented is rejected LOUDLY (`KIO-E-CONFIG-NOT-IMPLEMENTED-001`, exit 1 —
-/// R9-6 convention) rather than silently ignored, but the documented DEFAULT value
-/// is always accepted as a harmless no-op so pasting the docs/07 §7 `[adapter.policy]`
-/// block (all defaults) never bricks a scope (the R12-2 failure mode). Called on
-/// every scope-config load (`validate_config`) and on the user-config load.
-///
-/// Wired keys (`allow_network`, `redact_logs`, `max_input_bytes`, the
-/// `markdownize.incremental` enabled/threshold/max_consecutive, and the whole
-/// `[search]` block) are NOT checked here — they change behavior, they are not
-/// rejected.
-pub(crate) fn enforce_scope_config_semantics(config: &Value) -> Result<()> {
-    enforce_config_semantics(config)?;
-    if config
-        .get("adapter")
-        .and_then(|adapter| adapter.get("policy"))
-        .and_then(|policy| policy.get("offline_api"))
-        .and_then(|offline| offline.get("ca_pem_path"))
-        .is_some()
-    {
-        return Err(KioError::not_implemented(
-            "adapter.policy.offline_api.ca_pem_path is device-local and cannot be stored in .kio/config.toml",
-        ));
-    }
-    Ok(())
-}
-
 pub fn enforce_config_semantics(config: &Value) -> Result<()> {
     // Child scopes persist the parent's rules through a bounded, strict
     // generated-policy envelope. Reject source config that cannot make that
@@ -860,73 +832,6 @@ pub fn enforce_config_semantics(config: &Value) -> Result<()> {
             }
         }
     }
-    if let Some(policy) = config
-        .get("adapter")
-        .and_then(|adapter| adapter.get("policy"))
-    {
-        // allowed_scope: only "." (scope containment, 07 §7.1.2 P1) is implemented.
-        if let Some(scope) = policy.get("allowed_scope").and_then(Value::as_str)
-            && scope != "."
-        {
-            return Err(KioError::not_implemented(
-                "adapter.policy.allowed_scope other than \".\"",
-            ));
-        }
-        // Request/response body persistence is never done (07 §7 "ログ本文禁止" —
-        // only hashes are logged), so a `true` request is unimplemented.
-        if policy.get("store_request_body").and_then(Value::as_bool) == Some(true) {
-            return Err(KioError::not_implemented(
-                "adapter.policy.store_request_body = true",
-            ));
-        }
-        if policy.get("store_response_body").and_then(Value::as_bool) == Some(true) {
-            return Err(KioError::not_implemented(
-                "adapter.policy.store_response_body = true",
-            ));
-        }
-        // The first-run command/URL approval flow (07 §7) is mandatory and cannot
-        // be turned off.
-        if policy
-            .get("require_command_confirmation")
-            .and_then(Value::as_bool)
-            == Some(false)
-        {
-            return Err(KioError::not_implemented(
-                "adapter.policy.require_command_confirmation = false",
-            ));
-        }
-        // timeout_seconds: a per-adapter execution timeout is not threaded through
-        // the adapter HTTP path (it would touch every adapter's transport). Accept
-        // the documented default (300); reject any other value loudly rather than
-        // silently ignore it. (R12-2 decision: real wiring is a large change.)
-        if let Some(timeout) = policy.get("timeout_seconds").and_then(Value::as_i64)
-            && timeout != 300
-        {
-            return Err(KioError::not_implemented(
-                "adapter.policy.timeout_seconds other than 300",
-            ));
-        }
-        // D7 (07 §7): `[adapter.policy.<execution_mode>]` overrides the parent
-        // for that mode. Only `offline_api` is wired -- the CLI reads it into
-        // the execution-timeout registry and the offline embedding client is
-        // built under it. The other two modes are rejected here rather than
-        // accepted, because a value nothing honours is worse than a value
-        // refused: today's loud error would become a silent no-op, and the
-        // operator would believe a timeout is in force that is not.
-        for mode in ["online_api", "deterministic_library"] {
-            if policy.get(mode).is_some() {
-                return Err(KioError::not_implemented(format!(
-                    "adapter.policy.{mode} (only offline_api is wired)"
-                )));
-            }
-        }
-    }
-    // QA61 (1b46cbb5:tasks/step4b-contract-tests-p3a.md §R, arbitration #7): `include_neighbors`
-    // was removed from `config.schema.json` entirely (it disappeared from the
-    // documented config example with no implementation concept, R12-1) — an
-    // unknown key is now a schema error at the JSON-schema layer
-    // (`additionalProperties: false`), so this function no longer needs a
-    // dedicated NOT-IMPLEMENTED check for it.
     Ok(())
 }
 
@@ -2028,7 +1933,6 @@ mod tests {
         redact_message_paths, revoke_network_approval, rotate_stale_log,
         write_network_approval_pending,
     };
-    use super::{enforce_config_semantics, enforce_scope_config_semantics};
     use crate::cas::canonical_json_bytes;
     use crate::platform::lock::process_is_alive;
     #[cfg(windows)]
@@ -2215,14 +2119,14 @@ mod tests {
         fs::create_dir(&kio).unwrap();
 
         repo.replace_config_value(
-            toml::from_str("[chunking]\nstrategy = \"heading\"\nmax_chars = 123").unwrap(),
+            toml::from_str("[scope]\nparticipates_in_global_search = false").unwrap(),
         )
         .unwrap();
 
         assert!(
             fs::read_to_string(displaced.join("config.toml"))
                 .unwrap()
-                .contains("max_chars = 123")
+                .contains("participates_in_global_search = false")
         );
         assert!(kio.join("config.toml").read_dir().is_err());
     }
@@ -2856,50 +2760,38 @@ mod tests {
     }
 
     #[test]
-    fn working_tree_pins_the_validated_chunking_config() {
+    fn working_tree_uses_internal_chunking_and_rejects_removed_settings() {
         let scope = tempfile::tempdir().unwrap();
         let repo = Repository::init(scope.path()).unwrap();
         fs::write(scope.path().join("note.md"), b"body").unwrap();
 
-        let default_tree = repo.build_working_tree(false).unwrap().tree;
+        let tree = repo.build_working_tree(false).unwrap().tree;
         assert_eq!(
-            default_tree.chunking_config_hash,
-            super::chunking_config_hash("heading", 6_000).unwrap()
+            tree.chunking_config_hash,
+            crate::dag::default_chunking_config_hash().unwrap()
         );
 
-        fs::write(
-            repo.kio_dir().join("config.toml"),
-            "[chunking]\nstrategy = \"heading\"\nmax_chars = 40\n",
-        )
-        .unwrap();
-        let configured_tree = repo.build_working_tree(false).unwrap().tree;
-        assert_eq!(
-            configured_tree.chunking_config_hash,
-            super::chunking_config_hash("heading", 40).unwrap()
-        );
-        assert_ne!(
-            configured_tree.chunking_config_hash,
-            default_tree.chunking_config_hash
-        );
-
-        fs::write(
-            repo.kio_dir().join("config.toml"),
-            "[chunking]\nmax_chars = 0\n",
-        )
-        .unwrap();
-        assert_eq!(
-            repo.build_working_tree(false).unwrap_err().error_code(),
-            "KIO-E-CONFIG-SCHEMA-001"
-        );
-        fs::write(
-            repo.kio_dir().join("config.toml"),
-            "[chunking]\nmax_chars = \"40\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            repo.build_working_tree(false).unwrap_err().error_code(),
-            "KIO-E-CONFIG-SCHEMA-001"
-        );
+        for config in [
+            "[chunking]\nstrategy = 'heading'\nmax_chars = 6000\n",
+            "[markdownize.incremental]\nenabled = true\n",
+            "[markdownize]\nbbox_annotation = true\n",
+            "[adapter.policy]\nallowed_scope = '.'\n",
+            "[adapter.policy]\nstore_request_body = false\n",
+            "[adapter.policy]\nstore_response_body = false\n",
+            "[adapter.policy]\nrequire_command_confirmation = true\n",
+            "[adapter.policy]\ntimeout_seconds = 300\n",
+            "[adapter.policy]\nredact_logs = true\n",
+            "[adapter.policy.online_api]\ntimeout_seconds = 300\n",
+            "[adapter.policy.deterministic_library]\ntimeout_seconds = 300\n",
+            "[adapter.policy.offline_api]\nca_pem_path = '/unused.pem'\n",
+        ] {
+            fs::write(repo.kio_dir().join("config.toml"), config).unwrap();
+            assert_eq!(
+                Repository::open(scope.path()).unwrap_err().error_code(),
+                "KIO-E-CONFIG-SCHEMA-001",
+                "{config}"
+            );
+        }
     }
 
     #[test]
@@ -2938,62 +2830,14 @@ mod tests {
         assert!(repo.current_ref_targets().is_err());
     }
 
-    /// D7 (07 §7): the `offline_api` sub-table is wired, so a non-default
-    /// timeout there is accepted rather than rejected.
     #[test]
-    fn d7_offline_api_timeout_override_is_accepted() {
+    fn config_accepts_real_local_timeout_override() {
         let config = serde_json::json!({
             "adapter": { "policy": { "offline_api": { "timeout_seconds": 1800 } } }
         });
-        assert!(enforce_config_semantics(&config).is_ok());
+        crate::schema::validate_json_schema(crate::schema::SchemaKind::Config, &config).unwrap();
     }
 
-    #[test]
-    fn device_ca_is_accepted_for_user_config_but_refused_in_scope_config() {
-        let config = serde_json::json!({
-            "adapter": {
-                "policy": {
-                    "offline_api": { "ca_pem_path": "/private/device-ca.pem" }
-                }
-            }
-        });
-        assert!(enforce_config_semantics(&config).is_ok());
-        let error = enforce_scope_config_semantics(&config).unwrap_err();
-        assert_eq!(error.error_code(), "KIO-E-CONFIG-NOT-IMPLEMENTED-001");
-    }
-
-    /// The parent value is untouched by D7 — still only the documented default.
-    /// Widening it would change every online adapter's behaviour, including the
-    /// billed ones, which D7 does not ask for.
-    #[test]
-    fn d7_leaves_the_parent_timeout_rejection_alone() {
-        let config = serde_json::json!({
-            "adapter": { "policy": { "timeout_seconds": 600 } }
-        });
-        assert!(enforce_config_semantics(&config).is_err());
-        let documented_default = serde_json::json!({
-            "adapter": { "policy": { "timeout_seconds": 300 } }
-        });
-        assert!(enforce_config_semantics(&documented_default).is_ok());
-    }
-
-    /// The other two modes are refused, not ignored. Nothing honours them yet,
-    /// and accepting a timeout that never takes effect is worse than refusing
-    /// it: the operator would believe a limit is in force that is not.
-    #[test]
-    fn d7_refuses_the_execution_modes_that_are_not_wired() {
-        for mode in ["online_api", "deterministic_library"] {
-            let config = serde_json::json!({
-                "adapter": { "policy": { mode: { "timeout_seconds": 600 } } }
-            });
-            let error = enforce_config_semantics(&config).expect_err(mode);
-            assert_eq!(
-                error.error_code(),
-                "KIO-E-CONFIG-NOT-IMPLEMENTED-001",
-                "{mode}"
-            );
-        }
-    }
     use crate::cas::{ContentObjectKind, ObjectKind, ObjectStore, hash_bytes};
     use crate::dag::{CommitType, NormalizeRef};
     use crate::purge::PurgeState;
@@ -4891,7 +4735,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         // Absent key / absent file → the caller keeps its own default.
         assert_eq!(read_adapter_lane(&path), None);
-        std::fs::write(&path, "[chunking]\nstrategy = \"heading\"\n").unwrap();
+        std::fs::write(&path, "[scope]\nparticipates_in_global_search = false\n").unwrap();
         assert_eq!(read_adapter_lane(&path), None);
         // Both declared values round-trip.
         std::fs::write(&path, "[adapter]\nlane = \"batch\"\n").unwrap();

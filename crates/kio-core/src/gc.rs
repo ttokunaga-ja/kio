@@ -62,7 +62,7 @@ use crate::error::{KioError, Result};
 use crate::schema::{SchemaKind, validate_json_schema};
 use crate::scope::{
     BoundReentrantStoreLock, BoundStoreLock, KIO_FORMAT_VERSION, Repository,
-    enforce_scope_config_semantics, format_utc_seconds, parse_utc_seconds,
+    enforce_config_semantics, format_utc_seconds, parse_utc_seconds,
     reject_pending_managed_restore,
 };
 use crate::store_dir::StoreDirectory;
@@ -1400,7 +1400,7 @@ fn parse_config_bytes(bytes: &[u8]) -> Result<Option<toml::Value>> {
     .map_err(|error| KioError::schema(error.to_string()))?;
     let json = serde_json::to_value(&value).map_err(|error| KioError::schema(error.to_string()))?;
     validate_json_schema(SchemaKind::Config, &json)?;
-    enforce_scope_config_semantics(&json)?;
+    enforce_config_semantics(&json)?;
     Ok(Some(value))
 }
 
@@ -2469,15 +2469,6 @@ mod tests {
         ] {
             assert!(read_snapshot_auto_config_bytes(invalid).is_err());
         }
-    }
-
-    #[test]
-    fn gc_scope_config_rejects_device_local_ca_path() {
-        let error = parse_config_bytes(
-            b"[adapter.policy.offline_api]\nca_pem_path = \"/private/device-ca.pem\"\n",
-        )
-        .unwrap_err();
-        assert_eq!(error.error_code(), "KIO-E-CONFIG-NOT-IMPLEMENTED-001");
     }
 
     #[test]

@@ -22,7 +22,9 @@ pub use queue::{Claim, DirtyQueue, DirtyWork, EnqueueOutcome, QUEUE_CAPACITY};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
 pub const MAX_WAIT: Duration = Duration::from_secs(2);
-pub const FULL_RECONCILE_INTERVAL: Duration = Duration::from_secs(300);
+pub const DEFAULT_RECONCILE_INTERVAL_SECONDS: u64 = 300;
+pub const FULL_RECONCILE_INTERVAL: Duration =
+    Duration::from_secs(DEFAULT_RECONCILE_INTERVAL_SECONDS);
 const CLAIM_LEASE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

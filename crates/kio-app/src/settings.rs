@@ -1,8 +1,6 @@
 use crate::batch_recovery_key;
 use crate::cursor_key;
 use crate::object_persistence::adapter_to_kio;
-use crate::search::query::toml_f64;
-use crate::search::query::toml_u64;
 use kio_adapter::catalog::declared_deterministic_embedding_profile;
 use kio_adapter::tool_lock::load_tool_lock;
 use kio_adapter::tool_lock::parse_tools_toml_for_roles;
@@ -48,58 +46,7 @@ fn read_max_input_bytes_config(path: &Path) -> Option<u64> {
         .and_then(|bytes| u64::try_from(bytes).ok())
 }
 
-/// Effective Step 4 bbox-annotation policy. Scope config overrides user config;
-/// absence at both levels is the frozen secure/searchable default `true`.
-pub(crate) fn bbox_annotation_enabled(repo: &Repository) -> Result<bool> {
-    effective_bbox_annotation_policy(
-        &repo.kio_dir().join("config.toml"),
-        &user_config_toml_path(repo.control()),
-    )
-}
-
-pub(crate) fn effective_bbox_annotation_policy(
-    scope_config: &Path,
-    user_config: &Path,
-) -> Result<bool> {
-    if let Some(enabled) = read_bbox_annotation_config(scope_config)? {
-        return Ok(enabled);
-    }
-    validate_device_config_path(user_config, DeviceConfigUse::Bbox)?;
-    Ok(read_bbox_annotation_config(user_config)?.unwrap_or(true))
-}
-
-pub(crate) const BBOX_ANNOTATION_CONFIG_MAX_BYTES: u64 = 1024 * 1024;
-
-pub(crate) fn read_bbox_annotation_config(path: &Path) -> Result<Option<bool>> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(KioError::io(error.to_string(), path.display().to_string()));
-        }
-    }
-    let bytes = read_bounded_regular_file(path, BBOX_ANNOTATION_CONFIG_MAX_BYTES)?;
-    let text = std::str::from_utf8(&bytes).map_err(|error| {
-        KioError::schema(format!(
-            "bbox annotation config is not valid UTF-8 at {}: {error}",
-            path.display()
-        ))
-    })?;
-    let value: toml::Value = toml::from_str(text).map_err(|error| {
-        KioError::schema(format!(
-            "invalid bbox annotation config at {}: {error}",
-            path.display()
-        ))
-    })?;
-    // QA33 (1b46cbb5:tasks/step4b-contract-tests-p3a.md §J, arbitration #4): the spec's
-    // literal TOML example is a flat `[markdownize] bbox_annotation = true`
-    // key (07 §5.2), not a nested `[markdownize.bbox_annotation] enabled =
-    // true` table — the schema now matches (config.schema.json).
-    Ok(value
-        .get("markdownize")
-        .and_then(|markdownize| markdownize.get("bbox_annotation"))
-        .and_then(toml::Value::as_bool))
-}
+const SEARCH_CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Smallest share of its page's largest figure that a `related_images[]` entry
 /// must occupy to be worth an Agent's `kio open`.
@@ -146,7 +93,7 @@ fn read_related_images_min_area_ratio(path: &Path) -> Result<Option<f64>> {
             return Err(KioError::io(error.to_string(), path.display().to_string()));
         }
     }
-    let bytes = read_bounded_regular_file(path, BBOX_ANNOTATION_CONFIG_MAX_BYTES)?;
+    let bytes = read_bounded_regular_file(path, SEARCH_CONFIG_MAX_BYTES)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         KioError::schema(format!(
             "search config is not valid UTF-8 at {}: {error}",
@@ -181,61 +128,6 @@ fn read_related_images_min_area_ratio(path: &Path) -> Result<Option<f64>> {
     Ok(Some(ratio))
 }
 
-/// R12-1: effective `[markdownize.incremental]` (docs/10:537, docs/03:595). `enabled`
-/// / `threshold` / `max_consecutive` were documented `.kio/config.toml` overrides but
-/// hardcoded (0.30 / 5) in the mode decision. `include_neighbors` is enforced
-/// separately (no implementation concept → non-default rejected in
-/// `enforce_config_semantics`).
-pub(crate) struct IncrementalConfig {
-    pub(crate) enabled: bool,
-    pub(crate) threshold: f64,
-    pub(crate) max_consecutive: u32,
-}
-
-pub(crate) fn effective_incremental_config(repo: &Repository) -> Result<IncrementalConfig> {
-    let scope = read_incremental_tuning(&repo.kio_dir().join("config.toml"))?;
-    let user = if scope.0.is_some() && scope.1.is_some() && scope.2.is_some() {
-        (None, None, None)
-    } else {
-        let path = user_config_toml_path(repo.control());
-        validate_device_config_path(
-            &path,
-            DeviceConfigUse::Incremental {
-                enabled: scope.0.is_none(),
-                threshold: scope.1.is_none(),
-                max_consecutive: scope.2.is_none(),
-            },
-        )?;
-        read_incremental_tuning(&path)?
-    };
-    Ok(IncrementalConfig {
-        enabled: scope.0.or(user.0).unwrap_or(true),
-        threshold: scope.1.or(user.1).unwrap_or(0.30),
-        max_consecutive: scope.2.or(user.2).unwrap_or(5),
-    })
-}
-
-pub(crate) fn read_incremental_tuning(
-    path: &Path,
-) -> Result<(Option<bool>, Option<f64>, Option<u32>)> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Ok((None, None, None));
-    };
-    let value: toml::Value =
-        toml::from_str(&text).map_err(|err| KioError::schema(err.to_string()))?;
-    let incremental = value
-        .get("markdownize")
-        .and_then(|markdownize| markdownize.get("incremental"));
-    let enabled = incremental
-        .and_then(|incremental| incremental.get("enabled"))
-        .and_then(toml::Value::as_bool);
-    let threshold = toml_f64(incremental.and_then(|incremental| incremental.get("threshold")));
-    let max_consecutive =
-        toml_u64(incremental.and_then(|incremental| incremental.get("max_consecutive")))
-            .and_then(|value| u32::try_from(value).ok());
-    Ok((enabled, threshold, max_consecutive))
-}
-
 /// R13-3: the observability logs (metrics device-global, access scope-local) go
 /// through the shared rotating writer so they get the documented daily rotation +
 /// retention prune (docs/06 §12 / docs/10 §11.6), same as events/errors. Rotation
@@ -259,7 +151,7 @@ pub(crate) fn device_logs_retention_days(control: &ControlHandle) -> u32 {
 
 /// `[observability] retention_days` for the scope-local `access.jsonl` — the scope
 /// config wins over the user config (the log lives in `.kio/`), then the 30-day
-/// default. Mirrors `access_log_redact`'s precedence.
+/// default.
 pub(crate) fn scope_logs_retention_days(repo: &Repository) -> u32 {
     kio_core::scope::read_logs_retention_days(&repo.kio_dir().join("config.toml"))
         .or_else(|| {
@@ -346,14 +238,6 @@ pub(crate) fn adapter_runtime_settings_for_roles(
                         .get("adapter")
                         .and_then(|adapter| adapter.get("policy"))
                         .and_then(|policy| policy.get("offline_api"));
-                    if policy
-                        .and_then(|policy| policy.get("ca_pem_path"))
-                        .is_some()
-                    {
-                        return Err(KioError::invalid_usage(
-                            "adapter.policy.offline_api.ca_pem_path is retired; import it with `kio adapter trust register --ca-pem ABSOLUTE_PEM --yes`",
-                        ));
-                    }
                     if let Some(seconds) = policy
                         .and_then(|policy| policy.get("timeout_seconds"))
                         .and_then(toml::Value::as_integer)
@@ -402,12 +286,6 @@ enum DeviceConfigUse<'a> {
     Budget,
     Lane,
     Input,
-    Bbox,
-    Incremental {
-        enabled: bool,
-        threshold: bool,
-        max_consecutive: bool,
-    },
     Transport(&'a str),
 }
 
@@ -422,41 +300,11 @@ fn validate_device_config_path(path: &Path, usage: DeviceConfigUse<'_>) -> Resul
     let value =
         serde_json::to_value(&toml_value).map_err(|err| KioError::schema(err.to_string()))?;
     let selected: &[&str] = match usage {
-        DeviceConfigUse::Search => &["search", "observability", "adapter"],
+        DeviceConfigUse::Search => &["search", "observability"],
         DeviceConfigUse::Budget => &["budget"],
-        DeviceConfigUse::Bbox | DeviceConfigUse::Incremental { .. } => &["markdownize"],
         _ => &["adapter"],
     };
     let mut value = kio_core::schema::project_config_sections(&value, selected)?;
-    if let Some(markdownize) = value.get_mut("markdownize").and_then(Value::as_object_mut) {
-        match usage {
-            DeviceConfigUse::Bbox => {
-                markdownize.remove("incremental");
-            }
-            DeviceConfigUse::Incremental {
-                enabled,
-                threshold,
-                max_consecutive,
-            } => {
-                markdownize.remove("bbox_annotation");
-                if let Some(incremental) = markdownize
-                    .get_mut("incremental")
-                    .and_then(Value::as_object_mut)
-                {
-                    for (key, selected) in [
-                        ("enabled", enabled),
-                        ("threshold", threshold),
-                        ("max_consecutive", max_consecutive),
-                    ] {
-                        if !selected {
-                            incremental.remove(key);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
     if let Some(adapter) = value.get_mut("adapter").and_then(Value::as_object_mut) {
         if !matches!(usage, DeviceConfigUse::Lane) {
             adapter.remove("lane");
@@ -466,27 +314,10 @@ fn validate_device_config_path(path: &Path, usage: DeviceConfigUse<'_>) -> Resul
         } else if let Some(policy) = adapter.get_mut("policy").and_then(Value::as_object_mut) {
             // Remove only known, unconsumed keys. Unknown keys in a selected
             // policy container remain visible to the closed schema.
-            for key in [
-                "allow_network",
-                "allowed_scope",
-                "max_input_bytes",
-                "timeout_seconds",
-                "redact_logs",
-                "store_request_body",
-                "store_response_body",
-                "require_command_confirmation",
-                "offline_api",
-                "online_api",
-                "deterministic_library",
-            ] {
+            for key in ["allow_network", "max_input_bytes", "offline_api"] {
                 let selected = match usage {
-                    DeviceConfigUse::Search => key == "redact_logs",
                     DeviceConfigUse::Input => key == "max_input_bytes",
-                    DeviceConfigUse::Transport(mode) => {
-                        (!matches!(key, "offline_api" | "online_api" | "deterministic_library")
-                            && key != "max_input_bytes")
-                            || key == mode
-                    }
+                    DeviceConfigUse::Transport(mode) => key == "allow_network" || key == mode,
                     _ => false,
                 };
                 if !selected {

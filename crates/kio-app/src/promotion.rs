@@ -12,7 +12,7 @@ use crate::object_persistence::pipeline_to_kio;
 use crate::scope_access::ensure_raw_ingest_allowed;
 use crate::scope_access::is_store_not_found;
 use crate::search::projection::mark_replica_rebuilding_or_log;
-use crate::settings::bbox_annotation_enabled;
+use kio_adapter::catalog::ONLINE_BBOX_ANNOTATION_ENABLED;
 use kio_adapter::catalog::active_local_ocr_execution_with_control;
 use kio_adapter::catalog::resolve_standard_online_markdownize_profile_with_bbox_with_control;
 use kio_adapter::catalog::standard_online_markdownize_profile;
@@ -506,7 +506,7 @@ fn plan_online_markdownize_promotion(
     let Some(last_hash) = last_hash else {
         return Ok(None);
     };
-    let effective_policy = usize::from(bbox_annotation_enabled(repo)?);
+    let effective_policy = usize::from(ONLINE_BBOX_ANNOTATION_ENABLED);
     let active_profile_hash = resolved_for_policy[effective_policy]
         .take()
         .or_else(|| latest_for_policy[effective_policy].take())

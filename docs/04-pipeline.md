@@ -462,11 +462,9 @@ CREATE TABLE chunk_config_generations (
    ASCII 英字は小文字化 → 空白列を "-" に → 英数字・ハイフン・アンダースコア・日本語文字
    (**UCD の `Script` property** (Script_Extensions は使わない — U+30FB 等で判定が分かれる) が
    Hiragana / Katakana / Han の文字 + 長音記号 ー U+30FC・々 U+3005 に
-   固定 — 使用する UCD 版は chunking config の `unicode_version` として hash 入力に含める
-   ([03-data-model.md §5.3](03-data-model.md)、省略不可)。集合・版の変更は chunking_config_hash の
-   変更として扱う) 以外を除去 → 連続 "-" を 1 つに → 先頭末尾の "-" を除去。
+   固定 ([03-data-model.md §5.3](03-data-model.md))) 以外を除去 → 連続 "-" を 1 つに → 先頭末尾の "-" を除去。
    同一 unit 内の重複 slug は 2 つ目以降に "#2", "#3" を付す (出現順)
-5. 分割: 見出し区間が max_chars (03 §11 [chunking]) を超える場合、段落境界 (空行) で
+5. 分割: 見出し区間が内部上限 6,000 Unicode scalar values (03 §5.3) を超える場合、段落境界 (空行) で
    貪欲に max_chars 以下へ分割する (**決定規則**: 空行列 (連続空行は 1 区切り) は区切り判定に用いる。
    **片の境界となる空行列 — 片と片の間・見出し区間の先頭・末尾 — はいずれの分割片の span にも
    含めない** (全 byte 被覆は不変式ではない) が、**同一片へ取り込んだ段落間の空行はその片の span に
@@ -684,9 +682,9 @@ CREATE INDEX idx_tree_entries_ident ON tree_entries(commit_hash, raw_hash, tool_
 - `kio search --at <commit>` はこの表を展開・挿入しない。CAS で target を検証した上で、既に writer が `aggregator.sqlite` に publish した exact binding と交差する。marker / binding が無ければ source SQLite へ fallback せず fail-closed とする ([05-runtime.md §1.8](05-runtime.md))。tree を展開してこの表へ入れるのは writer / repair / local Evidence Pointer 解決だけである。`kio reindex --at <commit>` は選択 target を完全射影へ明示的に渡すため、空 tree でも completed marker を publish する
 - `kio repair rebuild-db` は source index を DDL ごと再生成し、current commit / tree / CAS object だけから historical row を再導出した後に完全 replica 射影を行う。既存 SQLite row は source にも保持対象にもならない。必要 object が無いか current schema を満たさなければ fail-closed とする。旧 HEAD 分の掃除は retention GC ([05-runtime.md §2](05-runtime.md)) が担う。GC が tree_entries 行を消しても raw / chunk object は削除しない ([05-runtime.md §2.6](05-runtime.md))
 
-## 4.6 chunk 世代と chunking 設定変更
+## 4.6 chunk 世代と内部の分割規則の変更
 
-`[chunking]` 設定 ([03-data-model.md §11](03-data-model.md)) の変更は raw_hash / tool_profile_hash に現れないため、独立した世代判定を行う:
+内部の chunking 規則 ([03-data-model.md §5.3](03-data-model.md)) の変更は raw_hash / tool_profile_hash に現れないため、独立した世代判定を行う:
 
 - chunk / embedding 段の最新判定は `(raw_hash, tool_profile_hash, gen, chunking_config_hash)` の一致で行う ([03-data-model.md §5.3](03-data-model.md))。03 §6 の up_to_date 判定 (Markdownize 段) は変更しない
 - デフォルト (HEAD) 検索の対象は **HEAD tree の `chunking_config_hash` の chunk のみ**。時点指定 (`--at` / history 系) は **対象 tree の `chunking_config_hash`** の association で絞る。すべての tree はこの必須値を持ち、欠落は fail-closed とする。検索 authority は同じ config を明記した tagged publication event に限る ([05-runtime.md §1.6](05-runtime.md))

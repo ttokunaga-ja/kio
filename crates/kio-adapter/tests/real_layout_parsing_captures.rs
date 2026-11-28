@@ -264,7 +264,7 @@ fn the_captures_separate_figures_from_decoration_around_the_shipped_floor() {
 /// V7 (W3): how close a real page comes to a chunk boundary that cuts an image
 /// reference in half.
 ///
-/// A chunk is a byte span of a unit (03 §8.1), so `[chunking].max_chars` can sever
+/// A chunk is a byte span of a unit (03 §8.1), so the chunk length limit can sever
 /// a `kio://` reference -- and a severed one is dropped rather than guessed at,
 /// which costs the Agent that image in `related_images[]` and costs it its
 /// embedding, silently. `kio-index`'s

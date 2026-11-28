@@ -27,37 +27,13 @@ impl Repository {
         let value =
             serde_json::to_value(&toml).map_err(|error| KioError::schema(error.to_string()))?;
         validate_json_schema(SchemaKind::Config, &value)?;
-        // R12-2 / R12-1: reject documented-but-unwired values the schema can only
-        // type-check (e.g. `allowed_scope != "."`) LOUDLY, so a scope config never
-        // silently ignores a policy the user set.
-        enforce_scope_config_semantics(&value)?;
+        enforce_config_semantics(&value)?;
         Ok(value)
     }
 
-    /// Read, validate, and freeze the chunking configuration used to construct
-    /// one tree. The returned hash is derived from the exact parsed
-    /// descriptor-bound `config.toml` bytes, never a later mutable lookup.
     pub(super) fn effective_chunking_config_hash(&self) -> Result<String> {
-        let value = self.validated_config_value()?;
-
-        let chunking = value.get("chunking").and_then(Value::as_object);
-        let strategy = chunking
-            .and_then(|chunking| chunking.get("strategy"))
-            .and_then(Value::as_str)
-            .unwrap_or(DEFAULT_CHUNKING_STRATEGY);
-        let max_chars = match chunking.and_then(|chunking| chunking.get("max_chars")) {
-            None => DEFAULT_CHUNKING_MAX_CHARS,
-            Some(number) => number
-                .as_u64()
-                .filter(|value| *value > 0)
-                .and_then(|value| usize::try_from(value).ok().map(|_| value))
-                .ok_or_else(|| {
-                    KioError::schema(
-                        "chunking.max_chars must be a positive integer representable on this platform",
-                    )
-                })?,
-        };
-        chunking_config_hash(strategy, max_chars)
+        self.validate_config()?;
+        crate::dag::default_chunking_config_hash()
     }
 
     pub(super) fn validate_scope(&self) -> Result<()> {

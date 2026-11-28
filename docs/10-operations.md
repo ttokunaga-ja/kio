@@ -596,7 +596,7 @@ events / errors / metrics) から対象ファイル由来の情報を削除す�
 **snapshot DAG (commit / tree object) は書き換えない** — tree entry のメタデータ (path, raw_hash) は
 履歴に残る (正本 [05-runtime.md §3.5](05-runtime.md))。
 ログについては、**当該 scope の scope_id を持ち**対象の raw_hash / path / query を含む行の削除またはフィールドマスクを行う (device-global log の**別 scope の同一 raw_hash 行には触れない** — per-.kio dedup により同一 bytes が独立 scope に併存し得るため。scope 由来の行は scope_id を必須 field とする — §11.6)。
-`redact_logs` デフォルト true (§11.6) の運用では query / path / prompt は元から記録されないため、
+ログの常時マスク (§11.6) により query / path / prompt は記録されず、
 実務上のスクラブ対象は主に raw_hash 参照行に限られ軽量である。
 purge 自体の実行記録 (`commit_type=purged`、tombstone) は監査可能性のため残す ([05-runtime.md §3.2](05-runtime.md))。
 
@@ -1020,12 +1020,10 @@ R23 の Markdownize / Embedding Adapter は Kio 同梱の built-in target のみ
 
 ```text
 allow_network
-allowed_scope
+scope 内の入力に限定
 max_input_bytes
-timeout_seconds
-redact_logs
-store_request_body = false
-store_response_body = false
+実効タイムアウト
+本文の非保存とログの常時マスク
 secret redaction
 ```
 
@@ -1104,14 +1102,8 @@ fresh reservation で初めて送信する。OCR の送信は Full を選ぶが�
 新しい予約で通常の回復ができる。自動で Full を選べるのは incremental の不適用が送信前に
 確定した場合に限る。document embedding の同期応答が不明な場合も、結果不明の精算を行う。
 
-設定上書き例 (`.kio/config.toml`):
-
-```toml
-[markdownize.incremental]
-enabled = true
-threshold = 0.30
-max_consecutive = 5
-```
+Incremental の適用条件は Kio 内部で判定する。変更率が 0.30 未満かつ連続回数が 5 未満で、
+対象 Adapter が対応し、既存 run と入力の条件を満たす場合に適用する。
 
 ---
 
@@ -1168,7 +1160,7 @@ evidence 指定では履歴に記録された派生物の profile と世代も�
 ```text
 ~/.config/kio/tools.toml          → schemas/tools.schema.json
 ~/.config/kio/config.toml         → schemas/user-config.schema.json
-.kio/config.toml                  → schemas/folder-config.schema.json
+.kio/config.toml                  → schemas/config.schema.json
 .kio/scope.json                   → schemas/scope.schema.json
 .kio/tool-lock.json               → schemas/tool-lock.schema.json
 .kio/manifest.json (簡易管理時)    → schemas/manifest.schema.json
@@ -1178,7 +1170,7 @@ validation 失敗は exit code 2 で停止し、`KIO-E-CONFIG-SCHEMA-001` を返
 
 `scope.schema.json` は少なくとも次の key を定義する: `scope_id` (required)・子 `.kio` リンク ([03-data-model.md §2](03-data-model.md))・`scan_approval` (optional — §1 の取り込み承認記録。required field は §1 の記録一覧と一致)・`approvals[]` (optional — 外部宛先の adapter 単位 network opt-in（loopback の通常承認は 07 §3.1 の device record）。要素の required field = scope_id / tool_id / execution_mode / tool_profile_hash / approved_at / approval_method / status (`active` | `revoked`)、status=revoked の行は revoked_at も必須 — [07-adapter-spec.md §3](07-adapter-spec.md))・`approval_pending` (optional — 外部宛先の中断した明示承認の監査・診断記録。単一 object で、存在する場合の required field = scope_id / tool_id / execution_mode / tool_profile_hash / approved_at / approval_method。pending は active 行を作らず、自動 publish・cleanup・監査値補完の対象にしない。次の送信には fresh な明示承認が必要)・`approvals_initialized` (optional boolean — 承認 lifecycle の監査状態。行の有効化、初回例外、または自動 materialize の根拠にはしない)。これらの更新は retained store lock と束縛済み metadata handle による serialized compare/write で行う。atomic rename は検証済み bytes の publication 手段であって CAS ではない。**`approval_pending` key 全体の不在は valid で pending intent 無しを表す。一方、存在する pending の required field 欠落・型不正は schema error / fail-closed** である。`approvals[]` が存在する場合の各行も同じく strict に検証し、`status` 欠落行は送信を許可しない (既定値で active と読む経路は持たない)。**未知 key は schema error** (fail-closed)。この schema validation は `kio_format_version == KIO_FORMAT_VERSION` の完全一致判定より後に走る。missing / non-string / malformed / older / newer / unknown を含む non-current store は schema validation へ進めず `KIO-E-STORE-VERSION-001` / exit 8 で全 command が拒否する。`approvals[]`・`approval_pending`・`approvals_initialized` の**全て**を欠く current-version scope.json は valid であり、欠落 = 当該承認なしとして扱う。
 
-`folder-config.schema.json` は `[chunking].unicode_version` を **required** とする (省略不可・default なし — `kio init` が実装同梱の UCD 版 (現在の既定 = 17.0.0) を明示記録する、[03-data-model.md §5.3](03-data-model.md) / [06-cli-spec.md §1](06-cli-spec.md))。これを欠く `.kio/config.toml` は schema error (exit 2) とする — required field に既定値の代替経路は持たない。`[markdownize].bbox_annotation` (boolean、既定 true — [07-adapter-spec.md §5.2](07-adapter-spec.md)、値は tool_profile_hash に畳み込む) も本 schema の正式 key として定義する。
+scope の設定は `config.schema.json` で検証する。chunking の分割規則と Markdownize のしきい値は実装が管理する。
 
 `tools.schema.json` は adapter ごとの `pricing` を定義する: **key = billable_units の kind 閉 enum (pages | tokens_in | image_tokens_in | tokens_out — [07-adapter-spec.md §4](07-adapter-spec.md))、値 = 有限・非負の USD 単価 (REAL)、未知 key は schema error**。**billable を宣言する Adapter ([07-adapter-spec.md §5.5](07-adapter-spec.md) 条件 6) は、AdapterProfile の `billable_kinds` (報告し得る kind の閉集合の宣言 — [07-adapter-spec.md §4](07-adapter-spec.md)) の全 kind が `pricing` に被覆されること (pricing keys ⊇ billable_kinds) を送信前に検査する (欠落は config error — fail-closed)**。billable 宣言 Adapter の profile required には `reject_billing` (閉 enum — [07-adapter-spec.md §4](07-adapter-spec.md)) も含める (**AdapterProfile の実行時受入規範であり、tools.schema.json の検証対象ではない** — 欠落は 07 §4 のとおり fail-closed "billable" として読む)。終端時に初めて解決不能と判明した場合の縮退は [04-pipeline.md §5.4](04-pipeline.md)。
 
@@ -1254,11 +1246,9 @@ context   必須 field (空 object 可) — 値は JSON object (tool_profile_has
 `.kio/logs/access.jsonl` も同じ規範の対象とする** (日次 rotation + 保持日数は同 config・既定 30 日 —
 無操作でも検索対象であり続ける scope の unbounded 成長を防ぐ。purge の scrub は**全保持世代**に
 適用する — rotation は scrub の対象範囲を狭めない。access_events の正本性は保持期間内の記録に
-ついて成立し、期間経過後の世代破棄は監査要件に応じ config で延長して調整する)。`redact_logs` の
-デフォルトは **true** であり、`[adapter.policy]` に限らず observability ログ
-(events / metrics / errors) と access.jsonl の全域に適用される。true の場合、
-`context` の `query`, `path`, `prompt` 等の機微フィールドを、nested な値も含めて同一 policy でマスクする (`message` は上記のとおり非機微テンプレート限定 — マスク対象の値を含めない)。
-false への変更は明示設定のみで行える。
+ついて成立し、期間経過後の世代破棄は監査要件に応じ config で延長して調整する)。observability ログ (events / metrics / errors) と access.jsonl では、
+`context` の `query`, `path`, `prompt` 等の機微フィールドを、入れ子の値も含めて常にマスクする。
+`message` は非機微テンプレートを用い、絶対パスをマスクする。
 
 ## 11.7 推奨 Reading Path
 

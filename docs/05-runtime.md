@@ -529,7 +529,7 @@ result 行は**検証可能な span** を指し (`kio evidence verify` が成立
   出現順 (0 始まり) — 同じ画像を 2 回返しても Agent には情報が増えず `kio open` が
   重複するだけであるため
 - **不完全な参照は落とす (fail-empty)。** chunk は normalized unit 本文の byte span であり
-  ([03-data-model.md §8.1](03-data-model.md))、`[chunking].max_chars` の切断が参照の途中に
+  ([03-data-model.md §8.1](03-data-model.md))、chunk の文字数上限による切断が参照の途中に
   落ちると URI が分断され得る。閉じ括弧を欠く断片・64 桁に満たない hash などは抽出しない —
   誤った hash を持つ URI を返すより安全側である
   - **分断された画像は `related_images[]` から消えるだけでなく、埋め込みも受けない。**
@@ -1683,10 +1683,10 @@ batch 系と reindex は外部副作用 (upload / job 作成) と batch_requests
   metrics.jsonl      数値メトリクス (デフォルト 1h 間隔の集計に加え、下記の per-search 記録)
   errors.jsonl       error_code 付きの全エラー
 .kio/logs/
-  access.jsonl       検索アクセスログ (redact_logs はデフォルト true、10-operations.md §11.6)
+  access.jsonl       検索アクセスログ (機微情報は常時マスク、10-operations.md §11.6)
 ```
 
-**検索 latency の per-search 記録**: `kio search` は 1 回の実行ごとに metrics.jsonl へ 1 行を追記する。行はログ共通 envelope (必須 `ts, level, code, component, message, context`) に従い、metric 固有フィールドを加える — `{ "ts": <UTC>, "level": "info", "code": "KIO-M-SEARCH-001", "component": "search", "message": "search completed", "metric": "search.latency_ms", "value": <実測 ms>, "context": { "mode": <実効 mode>, "scope_count": <検索した scope 数>, "result_count": <返却件数> } }`。redact_logs 既定 (クエリ本文・path は記録しない) に従う。1h 間隔の集計メトリクスはこの一次データから導出してよい。非エラー行の `code` は `KIO-M-<DOMAIN>-<NNN>` (metric) / `KIO-EV-<DOMAIN>-<NNN>` (event) の名前空間を使う — 形式は [06-cli-spec.md §8](06-cli-spec.md) の error_code と同じ規約 (`KIO-E-` は error 専用)。
+**検索 latency の per-search 記録**: `kio search` は 1 回の実行ごとに metrics.jsonl へ 1 行を追記する。行はログ共通 envelope (必須 `ts, level, code, component, message, context`) に従い、metric 固有フィールドを加える — `{ "ts": <UTC>, "level": "info", "code": "KIO-M-SEARCH-001", "component": "search", "message": "search completed", "metric": "search.latency_ms", "value": <実測 ms>, "context": { "mode": <実効 mode>, "scope_count": <検索した scope 数>, "result_count": <返却件数> } }`。クエリ本文と path は記録しない。1h 間隔の集計メトリクスはこの一次データから導出してよい。非エラー行の `code` は `KIO-M-<DOMAIN>-<NNN>` (metric) / `KIO-EV-<DOMAIN>-<NNN>` (event) の名前空間を使う — 形式は [06-cli-spec.md §8](06-cli-spec.md) の error_code と同じ規約 (`KIO-E-` は error 専用)。
 
 各行 JSON 必須フィールド: `ts, level, code, component, message, context`。詳細は [10-operations.md §11.6](10-operations.md)。
 
