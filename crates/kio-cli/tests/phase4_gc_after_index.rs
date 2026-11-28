@@ -876,7 +876,7 @@ fn preview_and_failed_index_never_start_after_index_gc() {
 
     // A rejected index invocation is never a successful index result, and
     // must not create a marker or consume the stale tree.
-    let failed = kio(&dir, &["index", "--offline", "--online", "--json"])
+    let failed = kio(&dir, &["index", "--offline", "--json"])
         .output()
         .unwrap();
     assert!(!failed.status.success());
@@ -946,7 +946,7 @@ fn genuine_partial_index_result_never_starts_after_index_gc() {
     .unwrap();
     json_success(&dir, &["init"], NOW);
     json_success(&dir, &["ledger", "init"], NOW);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"], NOW);
+    json_success(&dir, &["adapter", "external-send", "on"], NOW);
     // Build a real prior normalized instance, then force its changed version
     // through the adapter's full-fallback failure seam.  This is an actual
     // result+exit-3 partial index, not a command-line rejection.

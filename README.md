@@ -67,28 +67,24 @@ support, and signing-status procedures are defined in
 Kio is **local-first**, which means your originals, history, and index live on
 your machine — it does not mean the tool refuses to use the network.
 
-**Network transmission is off by default.** Nothing leaves your machine until
-you explicitly opt in for a scope.
+**New external sends are off by default.** External sends require explicit enablement on the device.
 
 OCR and embedding send file contents to external adapters (Mistral OCR, Gemini,
 and others). Run `kio index --preview` to inspect the network transmission
-policy before you approve anything. Review `kio adapter approve <tool_id> --preview`,
-then use `kio adapter approve <tool_id> --yes` to create the paired scope/device
-grant. `index --yes` confirms local ingestion and does not create adapter grants;
-existing grants may still allow HTTP calls unless `--offline` is specified.
-`--online` does not create a grant. Kio logs which input was sent (identified by
+policy before enabling sending. `kio adapter external-send on` enables new external
+sends for registered scopes on this device. The default is OFF. Use
+`kio adapter status` to inspect the device state and `--offline` for a run without
+any network communication. Kio logs which input was sent (identified by
 hash), when, and to which adapter; it does not log the file contents or the API
 request and response bodies.
 
 Once you opt in, the contents of the affected files are transmitted to that
 adapter, and **the provider's own terms govern what it does with them** —
 including any retention or logging on their side. Local HTTPS adapters also
-require an exact paired grant and managed local trust; `--offline` blocks their
-HTTP calls as well as cloud calls. In-process deterministic adapters do not use
-HTTP and can run with `--offline`.
+require external sending to be enabled and use managed local trust. Loopback HTTP
+embedding works with external sending off. `--offline` blocks all HTTP calls.
 
-See [docs/07-adapter-spec.md](docs/07-adapter-spec.md) for the opt-in scope,
-lifetime, and revocation rules.
+See [docs/07-adapter-spec.md](docs/07-adapter-spec.md) for the sending rules and separate confirmation for secret candidates.
 
 ## Documentation
 
@@ -193,23 +189,19 @@ AI 検索は試したいがアーカイブ全体をクラウドに丸投げし�
 **local-first** は「データの主権がローカルにある」という意味であり、「ネットを使わない」
 という意味ではありません。
 
-**ネットワーク送信は既定で無効です。** スコープごとに明示的に opt-in するまで、
-データがマシンの外に出ることはありません。
+**新規の外部送信は既定で無効です。** 明示的に端末で許可すると外部送信できます。
 
 OCR と Embedding では外部 Adapter へファイル内容が送信されます。承認の前に
 `kio index --preview` で network transmission policy を確認してください。
-`kio adapter approve <tool_id> --preview` を確認し、
-`kio adapter approve <tool_id> --yes` で scope/device の paired grant を成立させます。
-`index --yes` はローカル取り込みの確認を省略するもので、Adapter grant は作成しません。
-既存の grant があれば HTTP 呼出は許可され得るため、ローカル処理に限る場合は
-`kio index --offline --yes` を使います。`--online` も grant を作成しません。Kio が記録するのは
+`kio adapter external-send on` で、この端末に登録した scope の外部送信を許可します。
+既定は OFF で、`kio adapter status` から確認できます。その実行の通信をすべて止めるには `--offline` を使います。
+Kio が記録するのは
 「どの入力を (hash で識別)・いつ・どの Adapter へ送ったか」であり、**ファイル本文や API の
 リクエスト/レスポンス本体は記録しません**。
 
 opt-in 後は対象ファイルの内容が当該 Adapter へ送信され、**送信先での取り扱い (保持・ログ等) は
-その提供者の規約に従います**。local HTTPS Adapter にも exact paired grant と managed local trust が
-必要で、`--offline` は cloud と local の両方の HTTP 呼出を禁止します。in-process の deterministic
-Adapter は HTTP を使わず、`--offline` でも実行できます。
+その提供者の規約に従います**。local HTTPS Adapter には端末の送信許可と managed local trust が必要です。loopback HTTP embedding は
+外部送信が OFF でも利用できます。`--offline` はすべての HTTP 呼出を停止します。
 
 ## 貢献
 

@@ -904,7 +904,7 @@ pub fn register(
                     if before == 0 {
                         break;
                     }
-                    let (code, text) = invoke(&bin, scope, &env, &["batch", "resume", "--online"])?;
+                    let (code, text) = invoke(&bin, scope, &env, &["batch", "resume"])?;
                     if code != 0 {
                         return Err(FixtureRegisterError::Input(format!(
                             "kio batch resume failed: {}",
@@ -1038,10 +1038,7 @@ esac
             assert!(
                 calls.contains("init\n") && calls.contains("index:index --yes --approve --json\n")
             );
-            assert!(
-                calls.contains("status\n")
-                    && calls.contains("batch:batch resume --online --json\n")
-            );
+            assert!(calls.contains("status\n") && calls.contains("batch:batch resume --json\n"));
         }
         let report = fs::read(summary.report).unwrap();
         assert!(report.ends_with(b"\n"));

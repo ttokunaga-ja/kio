@@ -204,7 +204,7 @@ fn index_reconciles_more_than_legacy_child_cap_and_deep_pages_in_one_run() {
             max_total_bytes: None,
             preview: false,
             yes: false,
-            online: false,
+
             offline: true,
             realtime: false,
         }),
@@ -303,13 +303,12 @@ fn index_reconciles_more_than_legacy_child_cap_and_deep_pages_in_one_run() {
 fn retry_reset_confirmation_and_lane_contract_is_enforced_for_direct_callers() {
     use crate::commands::{BatchArgs, BatchCommand, RetryArgs};
 
-    let retry = |reset_violations: Option<&str>, yes, online| BatchArgs {
+    let retry = |reset_violations: Option<&str>, yes, offline| BatchArgs {
         command: Some(BatchCommand::Retry(RetryArgs {
             reset_violations: reset_violations.map(str::to_owned),
             resend_unknown: None,
             yes,
-            online,
-            offline: false,
+            offline,
             realtime: false,
         })),
     };
@@ -325,7 +324,7 @@ fn retry_reset_confirmation_and_lane_contract_is_enforced_for_direct_callers() {
             reset_violations: None,
             resend_unknown: selector.map(str::to_owned),
             yes,
-            online: false,
+
             offline: false,
             realtime,
         })),
@@ -4537,7 +4536,7 @@ fn search_request(mode: Option<crate::commands::SearchMode>) -> crate::commands:
         limit: 20,
         offset: None,
         cursor: None,
-        online: false,
+
         offline: false,
     }
 }
@@ -4682,10 +4681,7 @@ fn embedding_admission_rechecks_policy_and_exact_network_grant() {
         false,
     )
     .unwrap_err();
-    assert_eq!(
-        missing_grant.error_code(),
-        "KIO-E-ADAPTER-APPROVAL-REQUIRED-001"
-    );
+    assert_eq!(missing_grant.error_code(), "KIO-E-EXTERNAL-SEND-HELD-001");
 
     // The prior selection cannot be used after current Ignore changes:
     // revalidation precedes the grant check at the actual transport edge.
@@ -4699,7 +4695,7 @@ fn embedding_admission_rechecks_policy_and_exact_network_grant() {
         false,
     )
     .unwrap_err();
-    assert_ne!(stale.error_code(), "KIO-E-ADAPTER-APPROVAL-REQUIRED-001");
+    assert_ne!(stale.error_code(), "KIO-E-EXTERNAL-SEND-HELD-001");
     assert!(stale.to_string().contains("changed"), "{stale}");
 }
 
@@ -5265,7 +5261,7 @@ fn resource_limit_watch_and_preview_keep_hold_until_explicit_index() {
         max_total_bytes: None,
         preview: false,
         yes: true,
-        online: false,
+
         offline: true,
         realtime: false,
     };

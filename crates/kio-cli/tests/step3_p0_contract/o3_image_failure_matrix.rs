@@ -8,7 +8,7 @@ const IMAGE_UPPER_BOUND: f64 = 0.0036864;
 fn fixture() -> OriginalOnlinePngFixture {
     let fixture = original_online_png_fixture();
     write_scope_config(&fixture.dir, "[embedding]\nexternal_send = \"text_only\"\n");
-    json_success_embed(&fixture.dir, "mock", &["index", "--online", "--realtime"]);
+    json_success_embed(&fixture.dir, "mock", &["index", "--realtime"]);
     let status = json_success_embed(&fixture.dir, "mock", &["status"]);
     let text = tasks_of_type(&status, "embedding")
         .into_iter()
@@ -166,7 +166,7 @@ fn o3_image_sync_429_is_nonbillable_and_honors_retry_after() {
         "rate_limit_after",
         NOW,
         &trace,
-        &["index", "--online", "--realtime"],
+        &["index", "--realtime"],
     );
     assert_one_terminal_charge(&fixture, &trace, "submit_rejected", 0.0, false);
     let task = image_task(&fixture);
@@ -186,7 +186,7 @@ fn o3_image_sync_429_is_nonbillable_and_honors_retry_after() {
         "mock",
         "2026-10-20T00:00:29Z",
         &trace,
-        &["index", "--online", "--realtime"],
+        &["index", "--realtime"],
     );
     assert_eq!(
         trace_rows(&trace).len(),
@@ -207,7 +207,7 @@ fn o3_image_sync_unknown_settles_image_upper_bound_and_fences_implicit_resend() 
         "network_error",
         NOW,
         &trace,
-        &["index", "--online", "--realtime"],
+        &["index", "--realtime"],
     );
     assert_one_terminal_charge(&fixture, &trace, "unknown_settled", IMAGE_UPPER_BOUND, true);
     let task = image_task(&fixture);
@@ -226,7 +226,7 @@ fn o3_image_sync_unknown_settles_image_upper_bound_and_fences_implicit_resend() 
     assert_no_projection(&fixture);
     let ledger = o2_golden_ledger_rows(&fixture.dir);
     for args in [
-        vec!["index", "--online", "--realtime"],
+        vec!["index", "--realtime"],
         vec!["batch", "retry", "--realtime"],
         vec!["batch", "resume"],
     ] {

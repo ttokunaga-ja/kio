@@ -146,8 +146,8 @@ fn persist_cut(root: &Path, phase: Phase, remove_child_marker: bool) {
             begin_registration(&node.binding, &journal.operation_id).unwrap();
         }
     }
-    if matches!(phase, Phase::Revoked | Phase::Published | Phase::Finishing) {
-        let published = if phase == Phase::Revoked {
+    if matches!(phase, Phase::Marked | Phase::Published | Phase::Finishing) {
+        let published = if phase == Phase::Marked {
             1
         } else {
             nodes.len()
@@ -307,7 +307,7 @@ fn recovers_registration_with_an_absent_child_after_parent_publication() {
     }
     let (_temp, root, bytes, root_id, _child_id) = setup();
     fs::remove_dir_all(root.join("child")).unwrap();
-    persist_cut(&root, Phase::Revoked, false);
+    persist_cut(&root, Phase::Marked, false);
     resume(&root);
     let binding = ManagementBinding::bind(&root).unwrap();
     let record = read_record(&binding).unwrap();
@@ -450,14 +450,14 @@ fn rejects_truncated_canonical_subtree_journal() {
 }
 
 #[test]
-fn recovers_revoked_partial_publication_cut() {
-    let name = "root_registration::recovery_tests::recovers_revoked_partial_publication_cut";
+fn recovers_marked_partial_publication_cut() {
+    let name = "root_registration::recovery_tests::recovers_marked_partial_publication_cut";
     run_isolated(name);
     if std::env::var_os(GATE).is_none() {
         return;
     }
     let (_temp, root, bytes, root_id, child_id) = setup();
-    persist_cut(&root, Phase::Revoked, false);
+    persist_cut(&root, Phase::Marked, false);
     resume(&root);
     assert_recovered(&root, &bytes, &root_id, &child_id);
 }

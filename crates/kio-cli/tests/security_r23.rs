@@ -9,8 +9,6 @@ use assert_cmd::Command;
 use kio_core::cas::hash_bytes;
 use serde_json::{Value, json};
 
-const TEST_ADOPTED_EMBEDDING_ENV: &str = "KIO_TEST_GEMINI_EMBED";
-
 const KIO_CHILD_ENV_DENYLIST: &[&str] = &[
     "GEMINI_API_KEY",
     "MISTRAL_API_KEY",
@@ -47,25 +45,8 @@ fn kio_at(cwd: &Path, xdg: &Path, args: &[&str]) -> Command {
     command
 }
 
-fn kio_embed_at(cwd: &Path, xdg: &Path, args: &[&str]) -> Command {
-    let mut command = kio_at(cwd, xdg, args);
-    command.env(TEST_ADOPTED_EMBEDDING_ENV, "mock");
-    command
-}
-
 fn json_success(cwd: &Path, xdg: &Path, args: &[&str]) -> Value {
     let output = kio_at(cwd, xdg, args)
-        .arg("--json")
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    serde_json::from_slice(&output).unwrap()
-}
-
-fn json_success_embed(cwd: &Path, xdg: &Path, args: &[&str]) -> Value {
-    let output = kio_embed_at(cwd, xdg, args)
         .arg("--json")
         .assert()
         .success()
@@ -114,27 +95,6 @@ fn first_search_result(search: &Value) -> &Value {
     &search["results"].as_array().unwrap()[0]
 }
 
-fn tasks_of_type<'a>(status: &'a Value, kind: &str) -> Vec<&'a Value> {
-    status["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|task| task["type"] == kind)
-        .collect()
-}
-
-fn active_permitted_grant(status: &Value, tool_id: &str) -> bool {
-    let active = status["grants"].as_array().is_some_and(|grants| {
-        grants
-            .iter()
-            .any(|grant| grant["state"] == "active" && grant["binding"]["tool_id"] == tool_id)
-    });
-    active
-        && status["effective"]
-            .as_array()
-            .is_some_and(|effective| effective.iter().any(|grant| grant["permitted"] == true))
-}
-
 #[test]
 fn cand_069_inline_pointer_rejects_malformed_hash_before_resolution() {
     let temp = canonical_tempdir();
@@ -174,93 +134,6 @@ fn cand_069_inline_pointer_rejects_malformed_hash_before_resolution() {
     assert!(
         !err.to_string().contains("this file must not be used"),
         "malformed pointer must not reach file resolution: {err}"
-    );
-}
-
-#[test]
-fn cand_025_portable_approvals_do_not_grant_new_root_but_local_approval_does() {
-    let temp = canonical_tempdir();
-    let xdg = temp.path().join("xdg");
-    let approved = temp.path().join("approved");
-    let copied = temp.path().join("copied");
-    fs::create_dir_all(&approved).unwrap();
-    fs::create_dir_all(&copied).unwrap();
-    fs::write(
-        approved.join("approved.md"),
-        "# Approved\n\nalpha approval source\n",
-    )
-    .unwrap();
-    fs::write(
-        copied.join("copied.md"),
-        "# Copied\n\nbeta approval target\n",
-    )
-    .unwrap();
-
-    init_scope(&approved, &xdg);
-    init_scope(&copied, &xdg);
-    json_success(&approved, &xdg, &["ledger", "init"]);
-    json_success_embed(
-        &approved,
-        &xdg,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
-    let approved_status = json_success_embed(
-        &approved,
-        &xdg,
-        &["adapter", "status", "gemini_embedding_2"],
-    );
-    assert!(
-        active_permitted_grant(&approved_status, "gemini_embedding_2"),
-        "explicit source approval must permit the embedding adapter: {approved_status}"
-    );
-
-    // Scope approval references are portable audit data, while the matching
-    // authenticated device grant remains bound to the original root. Copy the
-    // portable row only to prove that it cannot authorize this new root.
-    let approved_scope: Value =
-        serde_json::from_slice(&fs::read(approved.join(".kio/scope.json")).unwrap()).unwrap();
-    let mut copied_scope: Value =
-        serde_json::from_slice(&fs::read(copied.join(".kio/scope.json")).unwrap()).unwrap();
-    copied_scope["approvals"] = approved_scope["approvals"].clone();
-    fs::write(
-        copied.join(".kio/scope.json"),
-        serde_json::to_vec_pretty(&copied_scope).unwrap(),
-    )
-    .unwrap();
-
-    let copied_without_local = json_success_embed(&copied, &xdg, &["index"]);
-    assert_eq!(copied_without_local["network_allowed"], false);
-    assert_eq!(copied_without_local["network_opt_in"], false);
-    let status = json_success_embed(&copied, &xdg, &["status"]);
-    let embedding = tasks_of_type(&status, "embedding");
-    assert!(
-        !embedding.is_empty(),
-        "embedding task should be enqueued: {status}"
-    );
-    assert!(
-        embedding.iter().all(|task| {
-            task["status"] == "pending" && task["fallback_reason"] == "network_opt_in_required"
-        }),
-        "copied portable approvals must not execute embedding: {status}"
-    );
-
-    json_success_embed(
-        &copied,
-        &xdg,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-    );
-    let copied_approval_status =
-        json_success_embed(&copied, &xdg, &["adapter", "status", "gemini_embedding_2"]);
-    assert!(
-        active_permitted_grant(&copied_approval_status, "gemini_embedding_2"),
-        "explicit local approval must permit the copied root: {copied_approval_status}"
-    );
-    json_success_embed(&copied, &xdg, &["index"]);
-    let status = json_success_embed(&copied, &xdg, &["status"]);
-    let embedding = tasks_of_type(&status, "embedding");
-    assert!(
-        embedding.iter().all(|task| task["status"] == "done"),
-        "explicit local approval should authorize this canonical root: {status}"
     );
 }
 

@@ -1,4 +1,3 @@
-use crate::approvals;
 use crate::batch::command::PartialRetryBudget;
 use crate::batch::command::partial_retry_plan_from_instance;
 use crate::batch::command::reclaim_orphaned_running_tasks;
@@ -11,6 +10,7 @@ use crate::embedding::admission::effective_invocation_lane;
 use crate::embedding::admission::lane_adjusted_pricing;
 use crate::embedding::admission::realtime_lane_requested;
 use crate::embedding::executor::run_embedding_enrichment;
+use crate::external_send;
 use crate::index::pipeline::IndexPipelineResult;
 use crate::index::pipeline::offline_markdownize_enqueue_status;
 use crate::index::pipeline::offline_output_ref;
@@ -297,11 +297,6 @@ pub(crate) fn execute_pending_tasks(
     // (docs/04 §5.6, `auth_error: max_attempts=0`) makes non-retryability of an auth failure a
     // contract of that command specifically.
     allow_auth_revive: bool,
-    // QA30 (docs/06-cli-spec.md §1,
-    // 07-adapter-spec.md §3 L220-222): `kio batch resume`/`kio batch retry`'s
-    // own `--online`/`--offline` one-shot embedding opt-in for this pass.
-    // Mutually exclusive, validated by the caller before this is reached.
-    online: bool,
     offline: bool,
 ) -> Result<ExecOutcome> {
     let ctx = &invocation;
@@ -319,7 +314,7 @@ pub(crate) fn execute_pending_tasks(
     let mut promoted = false;
     if crate::index::pipeline::optional_role_planning_ready(adapter_settings, "markdown")? {
         if active_local_ocr_execution_with_control(adapter_settings, repo.control()).is_some() {
-            let local_allowed = persistent_network_allowed(adapter_settings, repo)?;
+            let local_allowed = !offline && persistent_network_allowed(adapter_settings, repo)?;
             outcome.add(execute_pending_offline_markdownize_tasks(
                 adapter_settings,
                 repo,
@@ -348,14 +343,7 @@ pub(crate) fn execute_pending_tasks(
         finish_pending_online_promotion(ctx, repo)?;
     }
     // Resume and retry use the same embedding enrichment pass as index.
-    // QA30: `online`/`offline` (this pass's flags) replace the previous
-    // hard-coded `(false, false, false)` — `batch resume`/`retry` carry no
-    // same-invocation `--yes`/`--approve`-equivalent flag, so
-    // `online_confirmed` stays `false` (matching `kio index`'s own
-    // `--online`-without-`--approve` behavior: `--online` alone still needs
-    // an existing approval row).
-    let embedding_online =
-        embedding_online_allowed(adapter_settings, repo, offline, online, false)?;
+    let embedding_online = embedding_online_allowed(adapter_settings, repo, offline)?;
     outcome.add(run_embedding_enrichment(
         ctx,
         repo,
@@ -387,7 +375,7 @@ fn execute_pending_markdownize_tasks(
     let secrets_approved = secrets_send_approved(
         adapter_settings,
         repo,
-        approvals::AdapterRole::Markdown,
+        external_send::AdapterRole::Markdown,
         &online_profile.adapter_id,
         &online_profile.tool_profile_hash,
     );
@@ -722,6 +710,7 @@ fn execute_pending_markdownize_tasks(
         } else {
             RequestKind::Sync
         };
+        let _dispatch = external_send::dispatch_lease(repo.control())?;
         let charge =
             reserve_or_reuse_task_charge(ctx, &ledger, &key, candidate_usd, &caps, request_kind)?;
         let (intent_token, reserved_usd) = match charge {
@@ -1548,7 +1537,7 @@ pub(crate) fn enqueue_online_placeholder_task(
             let approved = secrets_send_approved(
                 adapter_settings,
                 repo,
-                approvals::AdapterRole::Markdown,
+                external_send::AdapterRole::Markdown,
                 &profile.adapter_id,
                 &profile.tool_profile_hash,
             );
@@ -1559,7 +1548,7 @@ pub(crate) fn enqueue_online_placeholder_task(
             secrets_send_approved(
                 adapter_settings,
                 repo,
-                approvals::AdapterRole::Markdown,
+                external_send::AdapterRole::Markdown,
                 &online_profile.adapter_id,
                 &online_profile.tool_profile_hash,
             ),
@@ -1716,13 +1705,7 @@ pub(crate) fn enqueue_online_placeholder_task(
 
     let estimated_usd =
         estimate_online_markdownize_cost(candidate.size_bytes, effective_bbox_policy);
-    // R10-7: an online markdownize task can only ever be DRIVEN by `batch`, whose
-    // gate is the persistent per-adapter opt-in (`persistent_network_allowed`). A
-    // one-shot `--online --yes` sets per-invocation `network_allowed = true` but
-    // leaves no persistent opt-in, so the task can never be sent — a silent dead-end.
-    // Report the honest state (`network_opt_in_required`) rather than a false
-    // `ready_for_online_adapter`. (Inline `--yes` sending, to match embedding, is
-    // deferred with the F6 promotion wiring.)
+    // A paid Markdownize task is ready when device policy admits it for batch execution.
     let markdownize_drivable =
         network_allowed && persistent_network_allowed(adapter_settings, repo)?;
     // N1a: a Tier B (candidate-secret) file without `--send-secrets` is held here

@@ -27,7 +27,7 @@ fn index() -> CommandRequest {
         max_total_bytes: None,
         preview: false,
         yes: false,
-        online: false,
+
         offline: true,
         realtime: false,
     })
@@ -35,7 +35,6 @@ fn index() -> CommandRequest {
 fn resume() -> CommandRequest {
     CommandRequest::Batch(BatchArgs {
         command: Some(BatchCommand::Resume(ResumeArgs {
-            online: true,
             offline: false,
             realtime: true,
         })),
@@ -55,7 +54,7 @@ fn query(text: &str) -> CommandRequest {
         limit: 20,
         offset: None,
         cursor: None,
-        online: true,
+
         offline: false,
     })
 }
@@ -102,13 +101,7 @@ fn run(subject: Subject, test_name: &str) {
     crate::execute(
         &context,
         CommandRequest::Adapter(AdapterArgs {
-            command: Some(AdapterCommand::Approve(ApproveArgs {
-                target: AdapterTarget::Tool("gemini_embedding_2".into()),
-                preview: false,
-                yes: true,
-                resume: None,
-                send_secrets: false,
-            })),
+            command: Some(crate::commands::AdapterCommand::ExternalSend(true)),
         }),
     )
     .unwrap();

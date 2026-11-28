@@ -129,11 +129,7 @@ fn configure_local_ocr(dir: &TempDir, env: &[(&str, &str)]) {
 fn activate_local_ocr(dir: &TempDir, env: &[(&str, &str)]) {
     configure_local_ocr(dir, env);
     json_success(dir, &["init"], env);
-    json_success(
-        dir,
-        &["adapter", "approve", "paddleocr_vl_local", "--yes"],
-        env,
-    );
+    json_success(dir, &["adapter", "external-send", "on"], env);
 }
 
 fn tasks(dir: &TempDir) -> Vec<Value> {
@@ -706,7 +702,7 @@ fn s3e_an_undeclared_local_backend_leaves_the_online_route_alone() {
 /// document body, so it must remain pending without constructing its client
 /// when the caller requested no HTTP at all.
 #[test]
-fn s3e_offline_allows_the_granted_local_https_peer() {
+fn s3e_offline_blocks_local_https_peer() {
     let dir = scanned_pdf_fixture();
     let local = [("KIO_TEST_LOCAL_OCR", "mock")];
     activate_local_ocr(&dir, &local);
@@ -773,12 +769,8 @@ fn s3e_embedding_enablement_reuses_current_pdf_and_png_ocr_instances() {
         ("KIO_TEST_GEMINI_EMBED", "mock"),
     ];
     json_success(&dir, &["ledger", "init"], &with_embedding);
-    json_success(
-        &dir,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
-        &with_embedding,
-    );
-    json_success(&dir, &["index", "--online"], &with_embedding);
+    json_success(&dir, &["adapter", "external-send", "on"], &with_embedding);
+    json_success(&dir, &["index"], &with_embedding);
 
     assert_eq!(
         current_ocr_normalizes(&dir),
@@ -876,11 +868,7 @@ fn app01_local_ocr_respects_pending_task_retry_deadline_without_a_ledger() {
                 .is_some_and(|p| p.ends_with("scan.pdf"))
         })
         .unwrap();
-    json_success(
-        &dir,
-        &["adapter", "approve", "paddleocr_vl_local", "--yes"],
-        &local,
-    );
+    json_success(&dir, &["adapter", "external-send", "on"], &local);
     json_success(&dir, &["index"], &local);
     let after = tasks(&dir)
         .into_iter()
@@ -1060,20 +1048,16 @@ fn assert_local_batch_publication(dir: &TempDir, env: &[(&str, &str)]) {
 }
 
 #[test]
-fn app09_local_ocr_offline_batch_resume_publishes_and_is_idempotent() {
+fn app09_local_ocr_batch_resume_publishes_and_is_idempotent() {
     let dir = scanned_pdf_fixture();
     let local = [("KIO_TEST_LOCAL_OCR", "mock")];
     queue_unapproved_local_ocr(&dir, &local);
-    json_success(
-        &dir,
-        &["adapter", "approve", "paddleocr_vl_local", "--yes"],
-        &local,
-    );
+    json_success(&dir, &["adapter", "external-send", "on"], &local);
     let before = Repository::open(dir.path())
         .unwrap()
         .head_commit_hash()
         .unwrap();
-    let result = json_success(&dir, &["batch", "resume", "--offline"], &local);
+    let result = json_success(&dir, &["batch", "resume"], &local);
     assert_eq!(
         result["tasks_executed"], 1,
         "batch must execute the queued local task: {result}"
@@ -1091,7 +1075,7 @@ fn app09_local_ocr_offline_batch_resume_publishes_and_is_idempotent() {
         "local promotion must record its actual selected route"
     );
     let records = local_ocr_records(&dir);
-    let again = json_success(&dir, &["batch", "resume", "--offline"], &local);
+    let again = json_success(&dir, &["batch", "resume"], &local);
     assert_eq!(again["tasks_executed"], 0, "{again}");
     assert_eq!(
         Repository::open(dir.path())
@@ -1108,7 +1092,7 @@ fn app09_local_ocr_offline_batch_resume_publishes_and_is_idempotent() {
 }
 
 #[test]
-fn app09_local_ocr_offline_batch_retry_publishes_actual_retry() {
+fn app09_local_ocr_batch_retry_publishes_actual_retry() {
     let dir = scanned_pdf_fixture();
     let failing = [
         ("KIO_TEST_LOCAL_OCR", "mock"),
@@ -1145,7 +1129,7 @@ fn app09_local_ocr_offline_batch_retry_publishes_actual_retry() {
         ("KIO_TEST_LOCAL_OCR", "mock"),
         ("KIO_FIXED_NOW", "2030-01-01T00:00:00Z"),
     ];
-    let waiting = json_success(&dir, &["batch", "retry", "--offline"], &too_soon);
+    let waiting = json_success(&dir, &["batch", "retry"], &too_soon);
     assert_eq!(
         waiting["tasks_executed"], 0,
         "retry cannot bypass backoff: {waiting}"
@@ -1160,7 +1144,7 @@ fn app09_local_ocr_offline_batch_retry_publishes_actual_retry() {
         ("KIO_TEST_LOCAL_OCR", "mock"),
         ("KIO_FIXED_NOW", "2030-01-02T00:00:00Z"),
     ];
-    let result = json_success(&dir, &["batch", "retry", "--offline"], &local);
+    let result = json_success(&dir, &["batch", "retry"], &local);
     assert_eq!(result["tasks_executed"], 1, "{result}");
     assert_local_batch_publication(&dir, &local);
     let done = tasks(&dir)
@@ -1178,16 +1162,12 @@ fn app09_local_ocr_batch_recovers_done_task_before_head_without_resend() {
     let dir = scanned_pdf_fixture();
     let local = [("KIO_TEST_LOCAL_OCR", "mock")];
     queue_unapproved_local_ocr(&dir, &local);
-    json_success(
-        &dir,
-        &["adapter", "approve", "paddleocr_vl_local", "--yes"],
-        &local,
-    );
+    json_success(&dir, &["adapter", "external-send", "on"], &local);
     let before = Repository::open(dir.path())
         .unwrap()
         .head_commit_hash()
         .unwrap();
-    let output = kio(&dir, &["--json", "batch", "resume", "--offline"], &local)
+    let output = kio(&dir, &["--json", "batch", "resume"], &local)
         .env("KIO_TEST_PROMOTION_FAULT", "before_head")
         .output()
         .unwrap();
@@ -1216,7 +1196,7 @@ fn app09_local_ocr_batch_recovers_done_task_before_head_without_resend() {
     assert!(dir.path().join(".kio/promotion-state.json").exists());
     let records = local_ocr_records(&dir);
     assert!(!records.is_empty());
-    json_success(&dir, &["batch", "resume", "--offline"], &local);
+    json_success(&dir, &["batch", "resume"], &local);
     assert_local_batch_publication(&dir, &local);
     assert_eq!(
         local_ocr_records(&dir),
@@ -1231,16 +1211,12 @@ fn app09_local_ocr_batch_publication_faults_restore_exact_local_tool_lock() {
         let dir = scanned_pdf_fixture();
         let local = [("KIO_TEST_LOCAL_OCR", "mock")];
         queue_unapproved_local_ocr(&dir, &local);
-        json_success(
-            &dir,
-            &["adapter", "approve", "paddleocr_vl_local", "--yes"],
-            &local,
-        );
+        json_success(&dir, &["adapter", "external-send", "on"], &local);
         let before = Repository::open(dir.path())
             .unwrap()
             .head_commit_hash()
             .unwrap();
-        let output = kio(&dir, &["--json", "batch", "resume", "--offline"], &local)
+        let output = kio(&dir, &["--json", "batch", "resume"], &local)
             .env("KIO_TEST_PROMOTION_FAULT", phase)
             .output()
             .unwrap();
@@ -1259,7 +1235,7 @@ fn app09_local_ocr_batch_publication_faults_restore_exact_local_tool_lock() {
         assert!(dir.path().join(".kio/promotion-state.json").exists());
         let records = local_ocr_records(&dir);
         assert!(!records.is_empty());
-        json_success(&dir, &["batch", "resume", "--offline"], &local);
+        json_success(&dir, &["batch", "resume"], &local);
         assert_local_batch_publication(&dir, &local);
         assert_eq!(
             Repository::open(dir.path())
@@ -1304,11 +1280,7 @@ fn app09_local_ocr_batch_retry_preserves_auth_hold_until_resume() {
         })
         .unwrap();
     assert_eq!(changed, 1, "fixture must address one real local Task");
-    json_success(
-        &dir,
-        &["adapter", "approve", "paddleocr_vl_local", "--yes"],
-        &local,
-    );
+    json_success(&dir, &["adapter", "external-send", "on"], &local);
     let before = tasks(&dir)
         .into_iter()
         .find(|task| task["input_path"] == "scan.pdf")
@@ -1325,7 +1297,7 @@ fn app09_local_ocr_batch_retry_preserves_auth_hold_until_resume() {
         before_records.is_empty(),
         "auth-held fixture must have no dispatched local attempt"
     );
-    let retry = json_success(&dir, &["batch", "retry", "--offline"], &local);
+    let retry = json_success(&dir, &["batch", "retry"], &local);
     assert_eq!(
         retry["tasks_executed"], 0,
         "retry must not revive an auth hold: {retry}"
@@ -1361,7 +1333,7 @@ fn app09_local_ocr_batch_retry_preserves_auth_hold_until_resume() {
             .exists()
     );
 
-    let resumed = json_success(&dir, &["batch", "resume", "--offline"], &local);
+    let resumed = json_success(&dir, &["batch", "resume"], &local);
     assert_eq!(
         resumed["tasks_executed"], 1,
         "resume may recheck repaired authorization: {resumed}"

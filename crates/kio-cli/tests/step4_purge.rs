@@ -314,12 +314,12 @@ fn embedded_image_fixture() -> EmbeddedImageFixture {
     // egress through an unrelated markdown approval.
     json_success_with_env(
         &dir,
-        &["adapter", "approve", "mistral_ocr_markdownize", "--yes"],
+        &["adapter", "external-send", "on"],
         &[("KIO_TEST_MISTRAL_OCR", "mock_link_image")],
     );
     json_success_with_env(
         &dir,
-        &["adapter", "approve", "gemini_embedding_2", "--yes"],
+        &["adapter", "external-send", "on"],
         &[("KIO_TEST_GEMINI_EMBED", "mock")],
     );
     json_success_with_env(
@@ -1139,7 +1139,7 @@ fn ct4_purge_deletes_the_image_vector_of_a_locally_embedded_document() {
     fs::write(dir.path().join("figures.pdf"), "%PDF-1.4\ntest\n").unwrap();
     json_success(&dir, &["init"]);
     json_success(&dir, &["ledger", "init"]);
-    json_success(&dir, &["adapter", "approve", "--all", "--yes"]);
+    json_success(&dir, &["adapter", "external-send", "on"]);
     let local = [("KIO_EVAL_DETERMINISTIC_EMBED", "scale-v3")];
     let both = [
         ("KIO_EVAL_DETERMINISTIC_EMBED", "scale-v3"),

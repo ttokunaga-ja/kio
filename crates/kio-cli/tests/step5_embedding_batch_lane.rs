@@ -127,16 +127,16 @@ fn ledger_query(dir: &TempDir, sql: &str) -> String {
 }
 
 fn approve_online_profiles(dir: &TempDir) {
-    // `index --online` is the explicit external-send mode for the whole
+    // `index` is the explicit external-send mode for the whole
     // pipeline.  Grant the deterministic Markdown fixture's exact active
     // profile as well as the Gemini embedding profile; neither grant is
     // inferred from the other.
     kio(dir)
-        .args(["adapter", "approve", "mistral_ocr_markdownize", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
     kio(dir)
-        .args(["adapter", "approve", "gemini_embedding_2", "--yes"])
+        .args(["adapter", "external-send", "on"])
         .assert()
         .success();
 }
@@ -259,7 +259,7 @@ fn a_result_without_a_usage_report_settles_at_the_reservation_estimate() {
             "capture_path": capture.to_string_lossy(),
         })
         .to_string(),
-        &["index", "--online"],
+        &["index"],
     );
     let key = submitted_key(&capture);
 
@@ -289,7 +289,7 @@ fn a_result_without_a_usage_report_settles_at_the_reservation_estimate() {
     );
 }
 
-/// `index --online` on the default (Batch) lane SUBMITS a job and returns; the
+/// `index` on the default (Batch) lane SUBMITS a job and returns; the
 /// vectors arrive later, from `batch resume`. The ledger row it leaves behind
 /// is a `request_kind='batch'` row in state 1 (JobCreated) carrying the
 /// provider's job name — the key the §5.8 recovery walk needs.
@@ -304,7 +304,7 @@ fn index_submits_a_batch_job_instead_of_embedding_inline() {
     })
     .to_string();
 
-    let indexed = json(&dir, &submit_script, &["index", "--online"]);
+    let indexed = json(&dir, &submit_script, &["index"]);
     assert_eq!(indexed["status"], "indexed", "{indexed}");
     assert_eq!(
         indexed["embedding_tasks_executed"], 0,
@@ -347,7 +347,7 @@ fn changing_gemini_model_reindexes_into_a_separate_space() {
     let dir = scope();
     let script = r#"{"state_sequence":["BATCH_STATE_PENDING"]}"#;
     let search = || json(&dir, script, &["search", "TTL"]);
-    json(&dir, script, &["index", "--online", "--realtime"]);
+    json(&dir, script, &["index", "--realtime"]);
 
     let read_profile = || {
         let lock = std::fs::read(root(&dir).join(".kio/tool-lock.json")).unwrap();
@@ -373,11 +373,7 @@ fn changing_gemini_model_reindexes_into_a_separate_space() {
         "capture_path": capture,
     })
     .to_string();
-    json(
-        &dir,
-        &submit_script,
-        &["reindex", "--regenerate", "--yes", "--online"],
-    );
+    json(&dir, &submit_script, &["reindex", "--regenerate", "--yes"]);
     assert_ne!(read_profile(), old_profile);
     assert_eq!(search()["resolved_mode"], "text");
 
@@ -402,9 +398,16 @@ fn batch_resume_collects_the_vectors_and_clears_the_intent_token() {
         "capture_path": capture.to_string_lossy(),
     })
     .to_string();
-    json(&dir, &submit_script, &["index", "--online"]);
+    json(&dir, &submit_script, &["index"]);
     let key = submitted_key(&capture);
 
+    json(&dir, &submit_script, &["adapter", "external-send", "off"]);
+    let offline = json(
+        &dir,
+        &success_script("batches/contract-2", &key),
+        &["batch", "resume", "--offline"],
+    );
+    assert_eq!(offline["tasks_executed"], 0, "{offline}");
     let resumed = json(
         &dir,
         &success_script("batches/contract-2", &key),
@@ -433,6 +436,7 @@ fn batch_resume_collects_the_vectors_and_clears_the_intent_token() {
         "succeeded|0"
     );
 
+    json(&dir, &submit_script, &["adapter", "external-send", "on"]);
     // The collected vector is real: an explicit vector search resolves with it.
     let searched = json(
         &dir,
@@ -467,7 +471,7 @@ fn a_sync_query_embed_settles_on_the_reported_tokens() {
         "capture_path": capture.to_string_lossy(),
     })
     .to_string();
-    json(&dir, &submit, &["index", "--online"]);
+    json(&dir, &submit, &["index"]);
     let key = submitted_key(&capture);
     json(
         &dir,
@@ -509,7 +513,7 @@ fn a_sync_query_embed_without_a_usage_report_keeps_the_reservation() {
         "capture_path": capture.to_string_lossy(),
     })
     .to_string();
-    json(&dir, &submit, &["index", "--online"]);
+    json(&dir, &submit, &["index"]);
     let key = submitted_key(&capture);
     json(
         &dir,
@@ -553,7 +557,7 @@ fn a_failed_batch_job_terminates_the_row_instead_of_hanging() {
             "capture_path": capture.to_string_lossy(),
         })
         .to_string(),
-        &["index", "--online"],
+        &["index"],
     );
 
     let failed_script = serde_json::json!({
@@ -606,7 +610,7 @@ fn a_failed_job_is_retried_within_the_same_pass() {
             "capture_path": capture.to_string_lossy(),
         })
         .to_string(),
-        &["index", "--online"],
+        &["index"],
     );
     json_any(
         &dir,
@@ -644,7 +648,7 @@ fn a_permanently_failing_job_stops_being_resubmitted() {
             "capture_path": capture.to_string_lossy(),
         })
         .to_string(),
-        &["index", "--online"],
+        &["index"],
     );
     let failing = serde_json::json!({
         "state_sequence": ["BATCH_STATE_FAILED"],
@@ -697,7 +701,7 @@ fn a_running_batch_job_stays_in_flight_across_repeated_polls() {
             "capture_path": capture.to_string_lossy(),
         })
         .to_string(),
-        &["index", "--online"],
+        &["index"],
     );
     let running = serde_json::json!({
         "state_sequence": ["BATCH_STATE_RUNNING"],
@@ -742,7 +746,7 @@ fn realtime_uses_the_synchronous_lane_and_never_creates_a_batch_row() {
     })
     .to_string();
 
-    let indexed = json(&dir, &script, &["index", "--online", "--realtime"]);
+    let indexed = json(&dir, &script, &["index", "--realtime"]);
     assert_eq!(indexed["status"], "indexed", "{indexed}");
     assert_eq!(
         indexed["embedding_tasks_executed"], 1,
@@ -799,7 +803,7 @@ fn every_row_of_a_realtime_pass_settles_on_its_own_reported_tokens() {
     kio(&dir).args(["ledger", "init"]).assert().success();
     approve_online_profiles(&dir);
 
-    let indexed = json(&dir, "{}", &["index", "--online", "--realtime"]);
+    let indexed = json(&dir, "{}", &["index", "--realtime"]);
     let executed = indexed["embedding_tasks_executed"].as_u64().unwrap();
     assert!(
         executed > 1,
@@ -929,8 +933,8 @@ fn resubmitting_the_same_member_set_reuses_the_row_and_creates_no_second_job() {
         "capture_path": capture.to_string_lossy(),
     })
     .to_string();
-    json(&dir, &script, &["index", "--online"]);
-    let indexed = json_any(&dir, &script, &["index", "--online"]);
+    json(&dir, &script, &["index"]);
+    let indexed = json_any(&dir, &script, &["index"]);
     assert_eq!(indexed["status"], "noop", "{indexed}");
 
     let creates = std::fs::read_to_string(&capture)
@@ -984,7 +988,7 @@ fn a_short_result_set_does_not_settle_the_row_as_succeeded() {
         "capture_path": capture.to_string_lossy(),
     })
     .to_string();
-    json(&dir, &submit, &["index", "--online"]);
+    json(&dir, &submit, &["index"]);
 
     let keys = submitted_keys(&capture);
     assert_eq!(keys.len(), 2, "fixture must submit two members: {keys:?}");
@@ -1130,7 +1134,7 @@ fn keyed_invalid_batch_vector_cases(cases: &[(&str, bool, bool)]) {
             "capture_path": capture.to_string_lossy(),
         })
         .to_string();
-        json(&dir, &submit, &["index", "--online"]);
+        json(&dir, &submit, &["index"]);
         let keys = submitted_keys(&capture);
         assert_eq!(keys.len(), 2, "authenticated two-member fixture: {keys:?}");
         assert_ne!(keys[0], keys[1]);
@@ -1514,7 +1518,7 @@ fn partial_batch_result_publishes_valid_member_and_retries_only_failed_member() 
         "capture_path": capture.to_string_lossy(),
     })
     .to_string();
-    json(&dir, &submit, &["index", "--online"]);
+    json(&dir, &submit, &["index"]);
     let keys = submitted_keys(&capture);
     assert_eq!(keys.len(), 2, "fixture must submit two members: {keys:?}");
 
@@ -1599,7 +1603,7 @@ fn partial_batch_result_publishes_valid_member_and_retries_only_failed_member() 
             "KIO_TEST_GEMINI_BATCH",
             script_with_attribution(&dir, &retry),
         )
-        .args(["--json", "batch", "retry", "--online"])
+        .args(["--json", "batch", "retry"])
         .output()
         .unwrap();
     assert!(
@@ -1641,7 +1645,7 @@ fn reconcile_recovers_a_row_stranded_in_the_job_creation_window() {
     run_ignoring_output(
         &dir,
         r#"{"fail_phase":"create_job","job_name":"batches/never","state_sequence":["BATCH_STATE_PENDING"]}"#,
-        &["index", "--online"],
+        &["index"],
     );
     // Stranded exactly as described: reserved, 相 2b started, no job id.
     assert_eq!(
@@ -1694,7 +1698,7 @@ fn reconcile_does_not_claim_a_foreign_provider_job() {
     run_ignoring_output(
         &dir,
         r#"{"fail_phase":"create_job","job_name":"batches/never","state_sequence":["BATCH_STATE_PENDING"]}"#,
-        &["index", "--online"],
+        &["index"],
     );
     let listing = r#"{
         "job_name": "batches/other",
@@ -1737,7 +1741,7 @@ fn a_submit_failure_does_not_abort_the_invocation() {
             script_with_attribution(&dir, r#"{"fail_phase":"create_job","job_name":"batches/nope","state_sequence":["BATCH_STATE_PENDING"]}"#),
         )
         .arg("--json")
-        .args(["index", "--online"])
+        .args(["index"])
         .output()
         .unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
@@ -1772,7 +1776,7 @@ fn an_unreachable_row_does_not_block_collection_of_the_others() {
             "job_name": "batches/blocked",
         })
         .to_string(),
-        &["index", "--online"],
+        &["index"],
     );
     // A second document makes a different member set, hence a second row.
     std::fs::write(
@@ -1788,7 +1792,7 @@ fn an_unreachable_row_does_not_block_collection_of_the_others() {
             "capture_path": capture.to_string_lossy(),
         })
         .to_string(),
-        &["index", "--online"],
+        &["index"],
     );
     assert_eq!(indexed["status"], "indexed", "{indexed}");
     assert_eq!(

@@ -37,7 +37,7 @@ fn forged_typed_embedding_profile_or_contextual_input_cannot_reserve_send_or_pub
             vec!["init"],
             vec!["ledger", "init"],
             vec!["index", "--offline"],
-            vec!["adapter", "approve", "gemini_embedding_2", "--yes"],
+            vec!["adapter", "external-send", "on"],
         ] {
             let output = run(&root, &args);
             assert!(
@@ -67,7 +67,7 @@ fn forged_typed_embedding_profile_or_contextual_input_cannot_reserve_send_or_pub
         }
         store.replace_all(&tasks).unwrap();
         let journal_before = fs::read(root.path().join(".kio/tasks.jsonl")).unwrap();
-        let output = run(&root, &["batch", "resume", "--online", "--realtime"]);
+        let output = run(&root, &["batch", "resume", "--realtime"]);
         let ledger =
             support::immutable_sqlite(root.path().join(".test-data/kio/cost-ledger.sqlite"));
         let requests: i64 = ledger

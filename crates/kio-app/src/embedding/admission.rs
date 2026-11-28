@@ -105,7 +105,7 @@ fn embedding_mode_is_in_process(mode: ExecutionMode) -> bool {
 }
 
 pub(crate) fn embedding_mode_transport_allowed(mode: ExecutionMode, offline: bool) -> bool {
-    !offline || mode != ExecutionMode::OnlineApi
+    !offline || !matches!(mode, ExecutionMode::OnlineApi | ExecutionMode::OfflineApi)
 }
 
 pub(crate) fn embedding_transport_allowed(execution: EmbeddingExecution, offline: bool) -> bool {
@@ -351,8 +351,11 @@ mod offline_local_admission_tests {
     use kio_search::query::SearchMode;
 
     #[test]
-    fn approved_compatible_local_search_stays_available_offline() {
-        for mode in [ExecutionMode::NativeLibrary, ExecutionMode::OfflineApi] {
+    fn compatible_native_search_stays_available_offline() {
+        for mode in [
+            ExecutionMode::NativeLibrary,
+            ExecutionMode::DeterministicLibrary,
+        ] {
             let blocked = !embedding_mode_transport_allowed(mode, true);
             for requested in [
                 SearchMode::Auto,
@@ -370,27 +373,24 @@ mod offline_local_admission_tests {
                 );
                 assert!(
                     matches!(available, VectorAvailability::Available),
-                    "approved compatible {mode:?} must remain eligible for {requested:?} offline"
+                    "compatible {mode:?} must remain eligible for {requested:?} offline"
                 );
             }
         }
     }
 
     #[test]
-    fn offline_loopback_eligibility_still_requires_selected_approval() {
+    fn offline_blocks_loopback_even_if_admitted() {
         let blocked = !embedding_mode_transport_allowed(ExecutionMode::OfflineApi, true);
         let available = resolve_vector_availability(
             SearchMode::Vector,
             &[ScopeEmbedState::Compatible],
             blocked,
             true,
-            false,
+            true,
             true,
         );
-        assert!(
-            matches!(available, VectorAvailability::Unauthorized),
-            "local eligibility must not replace current loopback approval"
-        );
+        assert!(matches!(available, VectorAvailability::Offline));
     }
 
     #[test]

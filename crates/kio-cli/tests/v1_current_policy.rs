@@ -147,9 +147,9 @@ impl Fixture {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
-    fn approve_online_at(&self, cwd: &Path, tool: &str) {
+    fn approve_online_at(&self, cwd: &Path, _tool: &str) {
         let output = self
-            .command(cwd, &["adapter", "approve", tool, "--yes"])
+            .command(cwd, &["adapter", "external-send", "on"])
             .output()
             .unwrap();
         assert!(
@@ -402,64 +402,34 @@ fn one_root_index_enrolls_empty_descendants_through_their_immediate_parent() {
 }
 
 #[test]
-fn root_confirmation_does_not_grant_external_sends_to_children() {
+fn external_send_enabled_at_root_admits_default_batch_in_registered_child() {
     let fixture = Fixture::new();
-    fixture.approve_online_at(&fixture.root, "gemini_embedding_2");
+    fixture.ok_at(&fixture.root, &["adapter", "external-send", "on"]);
     let capture = fixture.home.join("child-sends.jsonl");
     let script = serde_json::json!({
         "state_sequence": ["BATCH_STATE_PENDING"],
-        "job_name": "batches/must-not-submit",
+        "job_name": "batches/child",
         "capture_path": capture,
     })
     .to_string();
     let before = fixture.ledger_counts();
     let output = fixture
-        .command(&fixture.root, &["index", "--online"])
+        .command(&fixture.child, &["index"])
         .env("KIO_TEST_GEMINI_BATCH", script)
         .output()
         .unwrap();
     assert!(
-        !output.status.success(),
+        output.status.success(),
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: Value = serde_json::from_slice(if output.stdout.is_empty() {
-        &output.stderr
-    } else {
-        &output.stdout
-    })
-    .unwrap();
-    if report["error_code"] == "KIO-E-INDEX-PARTIAL-001" {
-        let child = report["child_scopes"]
-            .as_array()
-            .expect("multi-scope result")
-            .iter()
-            .find(|row| row["path"] == "child")
-            .expect("child result");
-        assert_eq!(child["status"], "skipped_error");
-        assert_eq!(child["error_code"], "KIO-E-CONFIG-USAGE-001");
-    } else {
-        assert_eq!(report["error_code"], "KIO-E-CONFIG-USAGE-001", "{report}");
-        assert!(
-            report["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("active external-send approval")
-        );
-    }
     assert!(
-        !capture.exists(),
-        "local descendant management must not authorize a send"
+        fs::read_to_string(capture)
+            .unwrap()
+            .contains("create_embedding_job")
     );
-    assert_eq!(fixture.ledger_counts(), before);
-    let scope: Value =
-        serde_json::from_slice(&fs::read(fixture.child.join(".kio/scope.json")).unwrap()).unwrap();
-    assert!(
-        scope["approvals"]
-            .as_array()
-            .is_none_or(|rows| rows.is_empty())
-    );
+    assert!(fixture.ledger_counts().0 > before.0);
 }
 
 #[test]
@@ -474,7 +444,7 @@ fn offline_index_does_not_poll_existing_embedding_jobs() {
     })
     .to_string();
     let submit = fixture
-        .command(&fixture.child, &["index", "--online"])
+        .command(&fixture.child, &["index"])
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .output()
         .unwrap();
@@ -506,7 +476,7 @@ fn offline_index_does_not_poll_existing_embedding_jobs() {
     );
     assert_eq!(fixture.ledger_counts(), ledger_before);
     let online = fixture
-        .command(&fixture.child, &["index", "--online"])
+        .command(&fixture.child, &["index"])
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .output()
         .unwrap();
@@ -539,7 +509,7 @@ fn historical_batch_embedding_requires_current_ancestor_policy() {
         }
         let before = fixture.ledger_counts();
         let output = fixture
-            .command(&fixture.child, &["reindex", "--at", &head, "--online"])
+            .command(&fixture.child, &["reindex", "--at", &head])
             .env("KIO_TEST_GEMINI_BATCH", script)
             .output()
             .unwrap();
@@ -648,7 +618,7 @@ fn policy_change_at_final_query_admission_sends_nothing_and_reserves_nothing() {
     let fixture = Fixture::new();
     fixture.approve_online_at(&fixture.child, "gemini_embedding_2");
     fixture
-        .command(&fixture.child, &["index", "--online", "--realtime"])
+        .command(&fixture.child, &["index", "--realtime"])
         .output()
         .map(|output| {
             assert!(

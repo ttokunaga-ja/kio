@@ -210,7 +210,7 @@ fn setup_scanned_scope(dir: &TempDir) -> String {
         .arg("--json")
         .assert()
         .success();
-    kio(dir, &["adapter", "approve", "--all", "--yes"])
+    kio(dir, &["adapter", "external-send", "on"])
         .assert()
         .success();
     let status = json_success(dir, &["status"]);

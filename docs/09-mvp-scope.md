@@ -45,7 +45,7 @@
 全 OS で明示 `init` は利用者が選択した root に限る。自動経路は retained parent handle から直接 child を
 検証し、public pathname の再解決や `current_dir(path)` 型 handoff を使わない。独立 root、policy 除外、
 identity 不一致、symlink / junction / reparse point は採用しない。child の管理開始は device-private egress
-grant、trust、ledger authority を作成・継承しない。
+端末の外部送信状態、trust、ledger authority を作成・継承しない。
 
 # 2. 将来の検討項目
 
@@ -153,7 +153,7 @@ symbolic link、UTF-8 でない file、`platform/` の規定外の file、この
 | Mistral OCR 系標準 Markdownize Adapter + embedded image 抽出・image object 保存 | [07-adapter-spec.md §5.2](07-adapter-spec.md) / [03-data-model.md §2](03-data-model.md) |
 | batch / retry / resume / budget guardrail | [04-pipeline.md §5](04-pipeline.md) |
 | `kio index` 完了時の auto snapshot (no-op 条件・HEAD 更新 — §1.1 の MVP 項目) | [05-runtime.md §8](05-runtime.md) |
-| `kio adapter revoke` (network 承認の取り消し) | [07-adapter-spec.md §3](07-adapter-spec.md) / [06-cli-spec.md §1](06-cli-spec.md) |
+| `kio adapter external-send off` (外部への新規送信停止) | [07-adapter-spec.md §3](07-adapter-spec.md) / [06-cli-spec.md §1](06-cli-spec.md) |
 | `kio repair registry-prune` (恒久到達不能 registry 行の確認付き退役) | [10-operations.md §3](10-operations.md) |
 | 構造化 task/artifact descriptor (Adapter 境界の内部 API) | [06-cli-spec.md §9](06-cli-spec.md) |
 | secrets Tier A/B 除外 + quarantine + `--yes` 制約 + `approval_method` 記録 | [10-operations.md §1.1](10-operations.md) / [06-cli-spec.md §2](06-cli-spec.md) |

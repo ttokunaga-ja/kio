@@ -1,9 +1,7 @@
-use crate::approvals;
 use crate::commands::AdapterArgs;
 use crate::commands::AdapterCommand;
 use crate::commands::BatchArgs;
 use crate::commands::BatchCommand;
-use crate::context::AppContext;
 use crate::egress::SECRETS_TIER_B_HOLD;
 use crate::egress::secrets_send_approved;
 use crate::embedding::admission::declared_embedding_profile;
@@ -15,6 +13,7 @@ use crate::embedding::plan::embedding_task_output_ref;
 use crate::embedding::plan::plan_embed_batch;
 use crate::embedding::plan::retained_chunks_without_embedding;
 use crate::embedding::plan::retained_history_chunks;
+use crate::external_send;
 use crate::historical_reindex::retained_history_instances;
 use crate::index::chunk_ledger::ensure_purge_epoch_initialized;
 use crate::index::chunk_ledger::sqlite_path;
@@ -233,19 +232,12 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
         && secrets_send_approved(
             adapter_settings,
             &repo,
-            approvals::AdapterRole::Markdown,
+            external_send::AdapterRole::Markdown,
             &online_profile.adapter_id,
             &online_profile.tool_profile_hash,
         );
     match args.command {
         Some(BatchCommand::Resume(resume)) => {
-            // QA30: same mutual-exclusion validation `kio index`/`kio repair`
-            // apply to their own `--online`/`--offline`.
-            if resume.online && resume.offline {
-                return Err(KioError::invalid_usage(
-                    "--online and --offline are mutually exclusive",
-                ));
-            }
             // Existing Batch results are collected before checking the policy for new reservations.
             if has_budget_hold && !resume.offline {
                 read_budget_policy(
@@ -298,7 +290,6 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
                 &repo,
                 &store,
                 true,
-                resume.online,
                 resume.offline,
             )?;
             outcome.add(batch_poll_outcome);
@@ -337,13 +328,6 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
             // row (by intent_token or task-key selector, same form as `abandon`),
             // not the bulk tasks.jsonl retry scan below. Its dispatch returned
             // above so confirmation precedes provider polling.
-            // QA30: same mutual-exclusion validation `kio index`/`kio repair`
-            // apply to their own `--online`/`--offline`.
-            if retry_args.online && retry_args.offline {
-                return Err(KioError::invalid_usage(
-                    "--online and --offline are mutually exclusive",
-                ));
-            }
             // R9-4: `batch retry` also recovers Partial online markdownize tasks
             // (docs/04 §5.2 `partial -> done`). A Partial task has some Done and
             // some Failed units; re-drive it (Pending) with `unit_keys` scoped to
@@ -421,7 +405,6 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
                 &repo,
                 &store,
                 false,
-                retry_args.online,
                 retry_args.offline,
             )?;
             outcome.add(batch_poll_outcome);
@@ -515,9 +498,9 @@ pub(crate) fn validate_batch_args(args: &BatchArgs) -> Result<()> {
             "--reset-violations and --resend-unknown require --yes",
         ));
     }
-    if ledger_mutation && (retry.online || retry.offline || retry.realtime) {
+    if ledger_mutation && (retry.offline || retry.realtime) {
         return Err(KioError::invalid_usage(
-            "--reset-violations and --resend-unknown cannot be combined with --online, --offline, or --realtime",
+            "--reset-violations and --resend-unknown cannot be combined with --offline or --realtime",
         ));
     }
     Ok(())
@@ -525,26 +508,23 @@ pub(crate) fn validate_batch_args(args: &BatchArgs) -> Result<()> {
 
 pub(crate) fn run_adapter(ctx: &Invocation<'_>, args: AdapterArgs) -> Result<CommandResponse> {
     match args.command {
-        Some(AdapterCommand::Approve(args)) => {
-            approvals::approve(ctx, args, &approvals::ApprovalControl::default())
-        }
-        Some(AdapterCommand::Status(args)) => approvals::status(ctx, args),
-        command => run_adapter_lifecycle(ctx.context, command, ctx.control),
+        Some(AdapterCommand::Secrets(tool)) => external_send::confirm_secrets(ctx, &tool),
+        Some(AdapterCommand::Status) => external_send::status(ctx),
+        command => run_adapter_lifecycle(command, ctx.control),
     }
 }
 
 pub(crate) fn run_adapter_lifecycle(
-    ctx: &AppContext,
     command: Option<AdapterCommand>,
     control: &ControlHandle,
 ) -> Result<CommandResponse> {
     match command {
-        Some(AdapterCommand::Revoke(args)) => approvals::revoke(ctx, args, control),
+        Some(AdapterCommand::ExternalSend(on)) => external_send::set(control, on),
         Some(AdapterCommand::Trust(command)) => {
             trust::run(&trust::directory_path(control), command, control)
         }
         None => Err(KioError::invalid_usage(
-            "adapter requires approve, revoke, status, or trust",
+            "adapter requires external-send, secrets, status, or trust",
         )),
         _ => unreachable!("content adapter commands require runtime settings"),
     }
@@ -1308,7 +1288,7 @@ fn run_batch_resend_unknown(
     Ok(CommandResponse { body: ResponseBody::Batch(BatchResponse::ResendUnknown(BatchResendResponse::Authorized(BatchResendAuthorizedResponse {
         status: "resend_authorized".to_owned(), authorization_created: newly_authorized, tasks_queued: queued,
         scope_id: key.scope_id, adapter_kind: key.adapter_kind, input_hash: key.input_hash,
-        next_step: "run an explicit online resume; it will perform a fresh reservation and current policy, grant, and budget checks before any provider request".to_owned(),
+        next_step: "run an explicit online resume; it will perform a fresh reservation and current policy, external-send, and budget checks before any provider request".to_owned(),
         warning: "the prior synchronous request may already have been charged".to_owned(),
     }))), completion: Completion::Complete })
 }

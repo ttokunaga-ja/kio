@@ -591,10 +591,10 @@ CAS から `embeddings` への再構築は、正本履歴・chunk 本文・現�
 保存済み context の存在と、現行 policy に基づく送信・検索利用の許可は区別する。古い SQLite から object を
 backfill する fallback は持たない。
 再構築・検索公開の承認要否は descriptor の実際の外部作用で決める。
-EG2 はネットワーク送信を行わず network grant/secret-send grant を要求しないが、local access と
+EG2 はネットワーク送信を行わず 外部送信許可や秘密送信確認 を要求しないが、local access と
 stored-secret policy は維持する。HTTP の local endpoint の承認と secrets hold は [07 §3.1](07-adapter-spec.md#31-ローカル窓の送信境界) に従う。
 HTTP の承認照合は、保存済み tool-lock の recipient/profile と明示した embedding role の現行設定を用い、
-tool ID から role を推測しない。必要な grant がある場合は destination/credential/trust の完全一致を要求し、
+送信は端末の状態と実際の宛先に従い、秘密候補には対象 scope・受信者の確認を要求し、
 設定の欠落・不一致を承認済みとしない。通常文書の保存済み vector は Adapter 不在でも再送信せず復元できる。
 
 `chunk_vec` は chunk ごとに一つの検索 vector を持つ。その選択は送信・応答順序に依存させない。
@@ -737,8 +737,8 @@ local に remote job ID/poll を作らない。EG2 の入力窓はモデルの�
 CAS 全走査で未参照画像を投入せず、public alias が secret owner の制限を迂回しない。
 transport/model によって対象集合を変えず、capability/policy の除外を理由付き状態で表す。
 
-current policy と retained ownership は全実行に適用する。network grant、secret-send grant、paid 権限は
-descriptor の実際の外部作用に対してだけ要求する。EG2 は外部送信 grant/CA/secret-send を要求しないが、
+current policy と retained ownership は全実行に適用する。外部送信許可、秘密送信確認、課金権限は
+descriptor の実際の外部作用に対してだけ要求する。EG2 は外部送信許可・CA・秘密送信確認 を要求しないが、
 ローカルアクセス・保管秘密の policy を守る。取得確認は内容送信同意とは別である。
 [03-data-model.md §11](03-data-model.md) の external_send と policy を dispatch 直前にも再確認する。
 予約後の未送信画像が除外になれば 0 精算し Skipped とする。remote submit 済みなら回収・精算を続け、
@@ -1068,7 +1068,7 @@ monthly_usd_cap = 10.0
 - 成功は報告usageを使い、usageが使えない場合は予約見積を使う。明示的な認証・rate limit・quota拒否は`submit_rejected`、課金0で終端する。再試行が許可される既知の拒否でも、次の実送信には新しいcap判定・予約が必要となる。
 - 同期OCRの回復は [同期結果不明の回復](10-operations.md#同期結果不明の回復) に従う。同期document embeddingの応答そのものが不明なら、見積額を`unknown_settled`として一度精算し、taskを非自動再試行の`result_unknown`にする。既存の未終端sync行は再送せず、保存されたstale期限に従って回収する。現行Adapterは同期要求の結果を後から取得するAPIを提供していないため、回収から出力の成功を推測しない。
 - 同期embeddingの応答が既知で publication だけが失敗した場合は、受信結果を回復可能に保持して受入検査・精算・再公開を完了する。一般的なネットワーク retry や `result_unknown` に変換せず、新しい有料送信を行わない。既知の受入違反は contract_violation として精算する。
-- `result_unknown`の追加試行は、`kio batch retry --resend-unknown <selector> --yes`で一つのrequest identityを明示承認する。これは送信操作ではなく、現在のscopeに属する対象を再びqueueへ載せる操作である。既存課金を保持し、端末台帳の`unknown_resend_authorized`を一度だけ新しい相1へ消費する。次のonline実行は通常のscope/policy/Adapter承認と予算を再検証する。承認なしのlane切替、task再生成、再起動、月境界でこの制約を迂回できない。unknownと承認待ちのtask行は通常のdevice行剪定で削除しない。
+- `result_unknown`の追加試行は、`kio batch retry --resend-unknown <selector> --yes`で一つのrequest identityを明示承認する。これは送信操作ではなく、現在のscopeに属する対象を再びqueueへ載せる操作である。既存課金を保持し、端末台帳の`unknown_resend_authorized`を一度だけ新しい相1へ消費する。次のonline実行は現在の scope・ポリシー・端末の外部送信状態・秘密送信確認・予算を再検証する。承認なしのlane切替、task再生成、再起動、月境界でこの制約を迂回できない。unknownと承認待ちのtask行は通常のdevice行剪定で削除しない。
 - Batchは既知のjob/outputを再取得する回復経路を持つ。結果のローカル保存失敗ではjobと予約を保持し、同じoutputを再収集する。新規job作成を結果回収の代わりに行わない。Batchのupload/jobの掃除は§5.8に従う。
 - 同期requestはupload/job残骸を持たず、終端transactionでintent tokenを解放する。解放は未知の結果の再送許可を意味しない。検索queryのdevice行は、利用者が実行する個々の検索の予約として次項の独立したclaim規則に従う。
 - **有料 query embedding request** (image|vector|hybrid 検索の page 1 — [05-runtime.md §1](05-runtime.md)) は `scope_id = 'device'` (予約値 — scope_id は ULID のため実 scope と衝突しない) の `request_kind='sync'` 行として上記縮退 2 相に載せる。`adapter_kind = 'embedding'`・`input_hash = NFC 正規化した query 文字列の sha256` (query 本文は保存しない — [05-runtime.md §1.5](05-runtime.md) と同じ方針)。folder cap 判定 (scope 別集計) には現れず、device cap / `per_adapter` (embedding) の合算には通常どおり含まれる — 判定式は不変。送信可否の consent gate は [05-runtime.md §1.1](05-runtime.md) / [07-adapter-spec.md §3](07-adapter-spec.md)。**回収と並行 claim**: `kio search` は読み取り系だが ([05-runtime.md §6](05-runtime.md))、image|vector|hybrid の page 1 に限り device 行の書込主体である。**sync 行は相 1 で `job_create_started_at` に開始時刻を記録し** (batch 行の猶予起点と同じ既存列 — sync では staleness 判定にのみ使う)、**回収の対象は `stale_after_at` (下記 DDL — 相 1 で耐久保存する絶対期限) を過ぎた stale 行に限る**。`stale_after_at` は相 1 Tx で「当該 request に適用する実効 `timeout_seconds` ([07-adapter-spec.md §7](07-adapter-spec.md) `[adapter.policy]` — **device 行では参加 scope の実効値の最大値**) + 60 秒マージン (下限 600 秒)」から算出して保存し、**回収は保存値のみを参照する** — config を後から変更しても、rate_limit の Retry-After 追従 (§5.3 max_attempts=∞) で呼出が長引いても、生存中の呼出を stale と誤認しない (Retry-After を受信した保持プロセスは自 token の CAS UPDATE で `stale_after_at` を **`max(現行値, 現在 + Retry-After + timeout + 60 秒)`** へ延長する — **単調**: 短い Retry-After で期限を縮めない。Retry-After は有限・非負を検証する (**不正値のみ 3600 秒の代替値とし、有効な実値は clamp しない** — 実待機より短い保護期限を作ると、待機中の stale 回収と覚醒後の provider 再呼出という二重呼出窓が再発する)。**延長 UPDATE が 0 行 (= 他プロセスが回収済み) なら claim 喪失として以後の待機・provider 再呼出・記帳を全て中止する** — 下記の状態遷移 CAS 敗者規則と同じ非記帳。累積延長に上限は設けない (§5.3 max_attempts=∞ / Retry-After 追従の設計意図 — 解放の脱出路は `kio batch abandon`))。§5.8 の可視化猶予 (既定 10 分) とは独立の機構である。猶予内の crash 残骸が device cap 予約 (`estimated_usd`) を最大猶予時間保持することは既知の有界挙動として許容する。相 1 の claim に先立ち、**`scope_id='device'` の全 sync stale 行を回収する (同一 4 組 key に限らない — 別 query の crash 残骸も search-only 運用で回収されるように)**。回収は上記 crash 回収と同じ規則で行う (`BEGIN IMMEDIATE` Tx 下。下記剪定と合わせて **1 回の実行あたり合計 256 行を上限とする bounded 処理**とし、**配分と順序を固定する: (1) 自 key (今回 claim する 4 組 key) の stale 行は上限枠外で常に最優先に回収する / (2) 剪定に最低 128 行を保証する / (3) 残余枠を一般 stale 回収に充てる (対象不足の側の未使用枠は相互融通)。各集合の処理・持ち越しの選択順は (sync stale 行 = `job_create_started_at`、terminal 行 = `completed_at`) の昇順 + 4 組 PK の byte 順で完全に決定的とする。残余は次回実行へ持ち越す**。`.kio/.lock` は不要 — device 行はどの scope にも属さず、直列化は cost-ledger 側の Tx が担う。**inline 回収では provider 照会を行わない** — 常に unknown 精算とする (検索応答性の保護。照会つき回収は書き込み系冒頭の crash 回収のみ))。同一 key が stale でない in-flight (他プロセスの生存 claim) のときは当該実行を text fallback (`fallback_reason="embedding_in_flight"` — mode 別の扱いは [05-runtime.md §1.1](05-runtime.md)) に落とし、送信しない (同一 query の並行 claim・token 上書きを作らない)。**device 行の全ての状態遷移 UPDATE (request id 記録・終端) は `WHERE intent_token = <自 token>` の条件付き (CAS) で行う** — 0 行更新 = 他プロセスに回収済みであり、自プロセスは応答・課金のどちらも記帳しない (回収側の unknown 精算が既に確定記帳されており二重計上を作らない。受信済み vector を当該検索の結果に使うことは課金と独立に可)。**terminal device 行の剪定**: `scope_id='device'` ∧ **`state IN (2, 3)`** (成功終端 = state 2 を含む — 含めないと成功 query 行が恒久蓄積する) ∧ `intent_token IS NULL` ∧ **`contract_violation_count = 0`** (「1 回のみ」の durable 判定源を消さない) ∧ `completed_at` が前月以前 (**UTC 暦月** — 当月 UTC 月初の epoch ms 未満。`cost_ledger.month` も `recorded_at` の UTC 暦月から導出する) の行は、書き込み系コマンド冒頭の掃除 (§5.8 の回復と同時) **および `kio search` の inline 回収と同一 Tx** で DELETE してよい (device 行の唯一の作成者は search — search-only の定常運用でも剪定が発火するための併設。**上記 bounded 上限 256 行/回を回収と共有し、超過分は次回へ持ち越す** — 月替わり直後の一括削除で検索応答性 (M3-1) を損なわないための上限)。当月の cap 判定は cost_ledger 合算 + state 0/1 予約のみを参照するため影響せず、確定課金の台帳は cost_ledger 側が恒久保持する (**恒久保持は監査台帳としての既定** — 行数は request 数に比例して増えるが、当月 cap 判定は月次 index (下記 DDL) で有界)。剪定は `submission_seq` の直列化と両立する (通算連番の高水位の正本は cost_ledger — 行の再作成は ledger の MAX から継承するため衝突しない。下記 DDL コメント)。剪定・確定済みの 4 組 key への `kio batch abandon` は**対象なしの冪等成功** (exit 0 + 「対象なし」表示 — [06-cli-spec.md §1](06-cli-spec.md))
@@ -1187,7 +1187,7 @@ CREATE TABLE ledger_metadata (
 - `kio batch resume` は予算停止したタスクを再開し、各 markdownize / embedding の新規予約時に、現行の端末・フォルダー・Adapter 別上限を原子的に再判定する。収まらないタスクは送信せず再び停止する。端末またはフォルダーの当月支出が上限の 80% に達すると警告する。
 - 無料ローカル実行は本節冒頭の local execution state に記録する (= cap に効かない)。
 
-**resume / retry / reindex が駆動する enrichment**: `kio batch resume` / `kio batch retry` は online markdownize タスクに加え、**embedding enrichment パスも駆動する** (embedding タスクは現行世代の live chunk 集合から DB 駆動で再検出される。承認要否は descriptor の外部作用に従い、HTTP embedding は自身の承認行を見る、[07-adapter-spec.md §3](07-adapter-spec.md))。同様に `kio reindex --regenerate` / `kio repair rebuild-db` は rebuild 後に enrichment を実行し、新世代 chunk の embedding を追随させる (§4.6)。`--offline` では外部ネットワーク dispatch を伴う embedding だけを enqueue のみとし `index_status` ([05-runtime.md §1.7](05-runtime.md)) に pending として可視化する。準備済み EG2 と承認済み loopback は §5.4 と current policy を満たせば `--offline` でも実行する。retry の失敗タスクは backoff / retry 予算 (§5.3) を尊重し、`next_retry_at` 未来または非 retryable の embedding タスクを持つ chunk は enrichment 対象から除外する。**`kio batch resume` / `retry` / `kio reindex --regenerate` が online 成果 (normalized / chunk) を finalize したときも、必要な snapshot と tagged publication event を同じ publication protocol で確定する**。chunk が検索対象になるのは、その event が introduction commit の tree config と exact normalized unit を認証した後だけである ([05-runtime.md §1.6](05-runtime.md))
+**resume / retry / reindex が駆動する enrichment**: `kio batch resume` / `kio batch retry` は online markdownize タスクに加え、**embedding enrichment パスも駆動する** (embedding タスクは現行世代の live chunk 集合から DB 駆動で再検出される。通信の可否は選択した Adapter と端末の状態に従う。[07-adapter-spec.md §3](07-adapter-spec.md))。同様に `kio reindex --regenerate` / `kio repair rebuild-db` は rebuild 後に enrichment を実行し、新世代 chunk の embedding を追随させる (§4.6)。`--offline` では外部ネットワーク dispatch を伴う embedding だけを enqueue のみとし `index_status` ([05-runtime.md §1.7](05-runtime.md)) に pending として可視化する。準備済み EG2 は §5.4 と current policy を満たせば `--offline` でも実行する。retry の失敗タスクは backoff / retry 予算 (§5.3) を尊重し、`next_retry_at` 未来または非 retryable の embedding タスクを持つ chunk は enrichment 対象から除外する。**`kio batch resume` / `retry` / `kio reindex --regenerate` が online 成果 (normalized / chunk) を finalize したときも、必要な snapshot と tagged publication event を同じ publication protocol で確定する**。chunk が検索対象になるのは、その event が introduction commit の tree config と exact normalized unit を認証した後だけである ([05-runtime.md §1.6](05-runtime.md))
 
 ## 5.5 冪等性
 
@@ -1397,7 +1397,7 @@ resume/retry が同一行へ別 token を書くと、先行 job が無記録 in-
 intent_token 非 NULL の終端行 (= 残骸掃除未完) を三値で照合する。**`request_kind='sync'` の行は
 job / upload 照合の対象外** — §5.4 の crash 回収で終端化する。以下は batch 行の規則。回復の照会・
 出力取得・upload 掃除は既存 request に対する受信・掃除であり**新規送信に当たらない — network
-opt-in / `--online` なしで実行できる** ([07-adapter-spec.md §3](07-adapter-spec.md))):
+端末の外部送信が OFF でも実行できる** ([07-adapter-spec.md §3](07-adapter-spec.md))):
 
 - **found** (job 取得/一覧で intent_token 一致): 追跡を続行し相 3 へ。batch_job_id 未記録なら発見値を
   行へ書く (自己記述化 — 以後この行は token 照合の対象から外れる)

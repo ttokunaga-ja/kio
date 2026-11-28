@@ -56,5 +56,4 @@ pub struct RootRegisterAppliedResponse {
     pub registration_generation: u64,
     pub scopes_registered: usize,
     pub child_memberships_retired: usize,
-    pub grants_revoked: bool,
 }

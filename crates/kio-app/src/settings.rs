@@ -458,7 +458,6 @@ fn validate_device_config_path(path: &Path, usage: DeviceConfigUse<'_>) -> Resul
         // Remove only known, unconsumed keys. Unknown keys in a selected
         // policy container remain visible to the closed schema.
         for key in [
-            "allow_network",
             "allowed_scope",
             "max_input_bytes",
             "timeout_seconds",

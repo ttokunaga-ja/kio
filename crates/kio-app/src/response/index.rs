@@ -71,7 +71,6 @@ pub struct SensitiveCandidate {
 #[derive(Debug, Serialize)]
 pub struct NetworkTransmissionPolicy {
     pub default: String,
-    pub yes_grants_network: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct AdapterExecutionMode {
@@ -121,7 +120,7 @@ pub struct IndexPublishedResponse {
     pub status: String,
     pub approval_method: String,
     pub network_allowed: bool,
-    pub network_opt_in: bool,
+    pub external_send_hold_reason: Option<&'static str>,
     pub pending_online_tasks: usize,
     pub paused_tasks: usize,
     pub failed_files: usize,
