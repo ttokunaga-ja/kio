@@ -619,7 +619,12 @@ fn generic_local_embedding_cli_uses_selected_wire_for_index_images_and_query() {
             assert_eq!(image_tasks[0]["status"], "done", "{status}");
         }
         let query = "wire-query-needle";
-        let search = device.success(&root, &["search", query, "--mode", "vector"]);
+        // Both wire profiles share a device registry. Select the scope that
+        // was indexed with the active profile for this wire assertion.
+        let search = device.success(
+            &root,
+            &["search", query, "--scope", ".", "--mode", "vector"],
+        );
         assert_eq!(search["resolved_mode"], "vector");
         let requests = peer.requests();
         let mut images = 0;
