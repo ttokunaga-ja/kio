@@ -414,7 +414,7 @@ fn root_confirmation_does_not_grant_external_sends_to_children() {
     .to_string();
     let before = fixture.ledger_counts();
     let output = fixture
-        .command(&fixture.root, &["index", "--online", "--batch"])
+        .command(&fixture.root, &["index", "--online"])
         .env("KIO_TEST_GEMINI_BATCH", script)
         .output()
         .unwrap();
@@ -474,7 +474,7 @@ fn offline_index_does_not_poll_existing_embedding_jobs() {
     })
     .to_string();
     let submit = fixture
-        .command(&fixture.child, &["index", "--online", "--batch"])
+        .command(&fixture.child, &["index", "--online"])
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .output()
         .unwrap();
@@ -506,7 +506,7 @@ fn offline_index_does_not_poll_existing_embedding_jobs() {
     );
     assert_eq!(fixture.ledger_counts(), ledger_before);
     let online = fixture
-        .command(&fixture.child, &["index", "--online", "--batch"])
+        .command(&fixture.child, &["index", "--online"])
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .output()
         .unwrap();
@@ -539,10 +539,7 @@ fn historical_batch_embedding_requires_current_ancestor_policy() {
         }
         let before = fixture.ledger_counts();
         let output = fixture
-            .command(
-                &fixture.child,
-                &["reindex", "--at", &head, "--online", "--batch"],
-            )
+            .command(&fixture.child, &["reindex", "--at", &head, "--online"])
             .env("KIO_TEST_GEMINI_BATCH", script)
             .output()
             .unwrap();

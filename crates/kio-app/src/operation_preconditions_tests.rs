@@ -85,7 +85,6 @@ fn index(online: bool) -> CommandRequest {
         online,
         offline: !online,
         realtime: online,
-        batch: false,
     })
 }
 
@@ -790,7 +789,6 @@ fn configured_https_ca_failure_does_not_block_no_work_index_or_text() {
         online: false,
         offline: false,
         realtime: false,
-        batch: false,
     });
     let output = local_result(root.path(), request);
     assert!(matches!(
@@ -1161,7 +1159,6 @@ fn configured_https_embedding_metadata_does_not_acquire_unused_ca() {
         online: false,
         offline: false,
         realtime: false,
-        batch: false,
     });
     let output = local_result(root.path(), request);
     assert!(matches!(
@@ -1195,7 +1192,6 @@ fn configured_https_embedding_metadata_does_not_acquire_unused_ca() {
         online: false,
         offline: false,
         realtime: false,
-        batch: false,
     });
     let refusal = match crate::execute(&ctx, request) {
         Err(error) => format!("{error:?} {error}"),
@@ -1251,7 +1247,6 @@ fn default_local_index_keeps_baseline_and_native_work_with_unavailable_markdown(
             online: false,
             offline: false,
             realtime: false,
-            batch: false,
         }),
     );
     assert!(matches!(
@@ -1430,7 +1425,6 @@ fn consumed_search_and_index_device_policy_stays_mandatory() {
     assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
     for invalid in [
         "[adapter.policy]\nmax_input_bytes = 0\n",
-        "[adapter]\nlane = 'invalid-consumed-lane'\n",
         "[markdownize.incremental]\nthreshold = 2.0\n",
     ] {
         replace_private_bytes(&path, invalid.as_bytes());
@@ -1491,9 +1485,7 @@ fn invalid_consumed_budget_never_dispatches_authorized_paid_query() {
     for (case, invalid) in [
         "[budget]\nmonthly_usd_capp = 1\n",
         "budget = 'bad'\n",
-        "[budget]\nhard_stop = 'bad'\n",
         "[budget]\nmonthly_usd_cap = 'bad'\n",
-        "[budget]\nwarn_at_percent = 'bad'\n",
         "[budget.per_adapter]\nembedding = 'bad'\n",
         "[budegt]\nmonthly_usd_cap = 1\n",
     ]
@@ -1548,7 +1540,6 @@ fn st04_index_and_manual_snapshot_honor_invocation_budget_before_raw_publication
             online: false,
             offline: true,
             realtime: false,
-            batch: false,
         }),
         CommandRequest::Snapshot(crate::commands::SnapshotArgs {
             action: crate::commands::SnapshotAction::Create(crate::commands::SnapshotCreateArgs {

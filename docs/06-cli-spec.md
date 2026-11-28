@@ -70,14 +70,9 @@ Kio の現在の CLI 契約。
 ```bash
 kio init [<path>]                       # <path> (省略時 = カレント) の .kio を作成
 kio status                              # ファイル状態 / pending タスク / budget
-kio index [--preview|--yes] [--online|--offline] [--realtime|--batch]  # 取り込み。local ingest の確認は preview / --yes。
-                                        # --realtime/--batch は turnaround (レーン) の選択で、--online (送信可否) とは別軸。
-                                        # 解決順は network opt-in と同形: CLI > scope config > user config > 既定 (Batch)。
-                                        # config キーは `[adapter] lane = "batch" | "realtime"` (03 §11)。
-                                        # --realtime は OCR と embedding を**両方まとめて**即時レーンへ倒す
-                                        # (レーン単価は 07 §4 の価格解決規則に従う)。--batch はその逆向き上書き。
-                                        # 同じ --realtime/--batch を batch resume / batch retry / repair rebuild-db /
-                                        # reindex も受ける (いずれも online 送信を駆動するため)。
+kio index [--preview|--yes] [--online|--offline] [--realtime]  # 取り込み。local ingest の確認は preview / --yes。
+                                        # 既定は Batch。--realtime は OCR と embedding の両方を
+                                        # 即時レーンで実行する (レーン単価は 07 §4)。
                                         # --online は選択した configured Adapter 宛先の少なくとも一つに有効な承認が
                                         # あることを index 前に要求する (承認済み loopback も可)。各 HTTP dispatch は当該 Adapter の
                                         # 宛先に応じた承認を別途要求する。--offline は外部ネットワークを止める
@@ -111,17 +106,15 @@ kio ledger backup --to <absolute-directory>
 kio ledger restore --from <absolute-directory>
                                         # authority-bound backup から missing device ledger だけを restore
 kio ledger recover                      # 台帳の保留書込みを明示検査・回復
-kio batch resume [--recheck-budget|--override-budget] [--online|--offline]
-                                        # 中断タスクの再開。--recheck-budget は上限を変更した後に
-                                        # 現在の hard cap を再判定して budget pause を再開する。
-                                        # 新規の予算停止時は該当上限・予約必要額・再開コマンドを stderr に表示。
-                                        # --override-budget は current cap 自体を無視するため別用途。
+kio batch resume [--online|--offline] [--realtime]
+                                        # 中断タスクの再開。新規予約時に現行の上限を再判定する。
+                                        # 予算停止時は該当上限・予約必要額・再開コマンドを stderr に表示。
                                         # --online は grant を作らず、各 Adapter の宛先に応じた既存 grant を
                                         # 置き換えない。--offline は外部ネットワーク dispatch を
                                         # 禁止するため、HTTP を要する照会・出力取得・cleanup も実行しない。
                                         # markdownize online タスクと embedding enrichment パスを両方駆動 (04-pipeline.md §5.4)
                                         # --json は Mistral Batch 回収で失敗を検出した場合に mistral_failures（固定理由の配列）を返す。
-kio batch retry [--online|--offline] [--reset-violations <selector> --yes] [--resend-unknown <selector> --yes]
+kio batch retry [--online|--offline] [--realtime] [--reset-violations <selector> --yes] [--resend-unknown <selector> --yes]
                                         # failed タスクの再試行 (markdownize + embedding。backoff/retry 予算を尊重)。
                                         # --reset-violations = 検証済み Adapter 更新後に contract_violation_count を 0 へ戻す
                                         # (selector は abandon と同形: intent_token または 4 組タスクキー — 曖昧時は拒否。
@@ -133,7 +126,7 @@ kio batch retry [--online|--offline] [--reset-violations <selector> --yes] [--re
                                         # 対象だけを Pending へ戻す。次の明示的 online 実行が current policy / grant / secret grant / budget を再検査し、
                                         # 新しい reservation で送信する。OCR の明示再送は以前の incremental 応答を繰り返さず Full request を選ぶ。
                                         # 以前の同期送信は既に課金されている可能性がある。
-                                        # `--reset-violations`、`--online`、`--offline`、`--realtime`、`--batch` とは併用不可。
+                                        # `--reset-violations`、`--online`、`--offline`、`--realtime` とは併用不可。
 kio adapter revoke (<tool_id> | --all)  # 宛先に応じた通常送信承認を revoke (07 §3)。loopback は端末全 scope に効く。
                                         # selector は approve と同じく positional tool_id と --all のいずれか一方が必須。
                                         # 対象なしは no_target の冪等成功。再承認は宛先別の fresh grant を要する。
@@ -145,7 +138,7 @@ kio batch abandon <intent_token|scope/adapter/input_hash/tool_profile_hash> [--y
                                         # 端末確認または `--yes` 必須（非対話/JSON は `--yes` 必須）。`--yes` はこの確認だけを省略し、egress や budget 承認を与えない。残骸掃除完了まで intent_token は保持 — 04-pipeline.md §5.8。
                                         # 対象行が無い場合 (terminal 確定済み・device 行の剪定後を含む) は
                                         # 対象なしの冪等成功 — exit 0 + 「対象なし」表示 (04 §5.4))
-kio repair rebuild-db [--online|--offline] [--realtime|--batch]   # SQLite 再構築 (10-operations.md §7.5)。
+kio repair rebuild-db [--online|--offline] [--realtime]   # SQLite 再構築 (10-operations.md §7.5)。
 kio repair verify-objects [--prune-orphans [--yes]]               # CAS 整合性検証。
 kio repair registry-prune [--yes]                                 # 恒久到達不能な registry stale 行の確認付き退役 (10-operations.md §3)
 kio repair recover-restore                                        # 中断した managed restore の journal を明示回復
@@ -185,7 +178,7 @@ kio tag --delete <name>                 # canonical ref を .kio/.lock 下で at
                                         # 行は残す (監査保全 — 「ref の無い names 行 = 正常」と整合。
                                         # 付替えは削除 → 再作成の 2 操作 — 専用 retarget は持たない)
 kio purge <path|--raw-hash <h>> --reason <reason> [--erase-tombstone] [--yes]  # 詳細 §6 (確認プロンプト必須 — --yes で省略)
-kio reindex [--regenerate] [--at <commit>] [--yes] [--online|--offline] [--realtime|--batch]  # --at = 過去 snapshot の embedding 再生成 (05-runtime.md §1)。
+kio reindex [--regenerate] [--at <commit>] [--yes] [--online|--offline] [--realtime]  # --at = 過去 snapshot の embedding 再生成 (05-runtime.md §1)。
                                         # --regenerate = 新 gen で再 normalize / 再 embedding (Step 3)。
                                         # --regenerate は first-instance-wins の
                                         # 明示経路で gen+1 の新 instance を作る (07-adapter-spec.md §9。もう 1 つの合法経路 =

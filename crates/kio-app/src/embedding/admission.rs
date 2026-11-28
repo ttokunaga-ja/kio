@@ -3,7 +3,6 @@ use crate::embedding::plan::chunk_embedding_hash;
 use crate::ledger_access::warn_uncovered_pricing_kinds_once;
 use crate::markdownize::execution::TaskExecutionFailure;
 use crate::object_persistence::adapter_to_kio;
-use crate::settings::user_config_toml_path;
 use kio_adapter::catalog::DeclaredEmbeddingProfile;
 use kio_adapter::catalog::EmbeddingExecution;
 use kio_adapter::catalog::active_embedding_execution_with_control;
@@ -12,7 +11,6 @@ use kio_adapter::catalog::embedding_adapter_profile_with_control;
 use kio_adapter::tool_lock::AdapterRuntimeSettings;
 use kio_adapter::traits::PreferredRequestKind;
 use kio_adapter::types::ExecutionMode;
-use kio_core::KioError;
 use kio_core::Result;
 use kio_core::control::ControlHandle;
 use kio_pipeline::ledger::ops::BilledAmount;
@@ -21,7 +19,6 @@ use kio_pipeline::policy::CurrentPolicyEvaluator;
 use kio_pipeline::task::RetryErrorKind;
 use serde_json::Value;
 use serde_json::json;
-use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) const EMBEDDING_ADAPTER_KIND: &str = "embedding";
@@ -166,77 +163,18 @@ pub(crate) fn lane_adjusted_pricing(
         .collect()
 }
 
-/// The online send lane resolved for THIS invocation.
-///
-/// 2026-07-24 ユーザー裁定: OCR と embedding は**必ず同一レーン**で送る — 片方
-/// だけ Batch という組み合わせは作らない。したがってレーンは adapter ごとでは
-/// なく invocation ごとに 1 つ決まり、この 1 セルがそれを持つ。
-///
-/// 解決順は network opt-in (07 §3) と同じ形: **CLI → scope config → user config
-/// → 既定 (Batch)**。既定を Batch にするのは半額 (OCR $2/1,000 pages・embedding
-/// $0.10/1M tokens) だからで、`--realtime` は倍額を承知の明示 opt-in である。
-/// これは 2026-07-23 の「OCR 課金は Batch レーンのみ」裁定を明示的に上書きする。
-///
-/// 0 = 未解決 (= 既定の Batch として読む), 1 = Batch, 2 = Realtime.
-static INVOCATION_LANE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// OCR and embedding use the same lane for the invocation.
+static REALTIME_LANE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-const LANE_CELL_BATCH: u8 = 1;
-const LANE_CELL_REALTIME: u8 = 2;
-
-/// The `--realtime` / `--batch` pair as parsed off one command.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct LaneOverride {
-    realtime: bool,
-    batch: bool,
-}
-
-impl LaneOverride {
-    pub(crate) fn new(realtime: bool, batch: bool) -> Self {
-        Self { realtime, batch }
-    }
-}
-
-/// Resolve and record the invocation lane. Call once per command, before any
-/// online send is planned or priced — both the OCR lane selection and the
-/// reservation estimates read the result.
-///
-/// `scope_config` is the scope's `.kio/config.toml` when the command has a
-/// repository open; `None` skips straight to the user config.
-pub(crate) fn resolve_invocation_lane(
-    over: LaneOverride,
-    scope_config: Option<&Path>,
-    control: &ControlHandle,
-) -> Result<()> {
-    if over.realtime && over.batch {
-        return Err(KioError::invalid_usage(
-            "--realtime and --batch are mutually exclusive",
-        ));
-    }
-    let lane = if over.realtime {
-        LANE_CELL_REALTIME
-    } else if over.batch {
-        LANE_CELL_BATCH
-    } else {
-        let configured = match scope_config.and_then(kio_core::scope::read_adapter_lane) {
-            Some(lane) => Some(lane),
-            None => {
-                crate::settings::validate_user_adapter_lane(control)?;
-                kio_core::scope::read_adapter_lane(&user_config_toml_path(control))
-            }
-        };
-        match configured.as_deref() {
-            Some("realtime") => LANE_CELL_REALTIME,
-            _ => LANE_CELL_BATCH,
-        }
-    };
-    INVOCATION_LANE.store(lane, std::sync::atomic::Ordering::SeqCst);
-    Ok(())
+/// Set the lane before planning or pricing any OCR or embedding send.
+pub(crate) fn set_invocation_lane(realtime: bool) {
+    REALTIME_LANE.store(realtime, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The lane BOTH online adapters send on this invocation. There is no
-/// per-adapter answer by ruling — see [`INVOCATION_LANE`].
+/// per-adapter answer by ruling — see [`REALTIME_LANE`].
 pub(crate) fn effective_invocation_lane() -> PreferredRequestKind {
-    if INVOCATION_LANE.load(std::sync::atomic::Ordering::SeqCst) == LANE_CELL_REALTIME {
+    if REALTIME_LANE.load(std::sync::atomic::Ordering::SeqCst) {
         PreferredRequestKind::Sync
     } else {
         PreferredRequestKind::Batch

@@ -292,7 +292,6 @@ pub(crate) fn execute_pending_tasks(
     invocation: Invocation<'_>,
     repo: &Repository,
     store: &TaskStore,
-    override_budget: bool,
     // R22-6(a): `batch resume` means "carry on with the work", so it may revive a task the
     // operator has since unblocked by fixing credentials. `batch retry` may NOT — CT2-TASK-005
     // (docs/04 §5.6, `auth_error: max_attempts=0`) makes non-retryability of an auth failure a
@@ -338,7 +337,6 @@ pub(crate) fn execute_pending_tasks(
                     ctx,
                     repo,
                     store,
-                    override_budget,
                     allow_auth_revive,
                 )?);
             }
@@ -349,10 +347,7 @@ pub(crate) fn execute_pending_tasks(
     if promoted {
         finish_pending_online_promotion(ctx, repo)?;
     }
-    // Embedding tasks are executed by the same enrichment pass `kio index` uses;
-    // without this, rate-limited Pending embedding tasks could never be completed
-    // by `batch resume` / `batch retry`. `override_budget` reaches the budget
-    // judgement (L2) and the embedding opt-in is the embedding adapter's own (L4).
+    // Resume and retry use the same embedding enrichment pass as index.
     // QA30: `online`/`offline` (this pass's flags) replace the previous
     // hard-coded `(false, false, false)` — `batch resume`/`retry` carry no
     // same-invocation `--yes`/`--approve`-equivalent flag, so
@@ -365,21 +360,18 @@ pub(crate) fn execute_pending_tasks(
         ctx,
         repo,
         embedding_online,
-        override_budget,
         allow_auth_revive,
         None,
     )?);
     Ok(outcome)
 }
 
-/// Execute Pending online markdownize tasks, honoring `override_budget` (L2 i).
-/// R9-7: returns success + failure counts so `batch` JSON can report driven
+/// Execute pending online Markdownize tasks and report driven
 /// attempts, not only successes.
 fn execute_pending_markdownize_tasks(
     ctx: &Invocation<'_>,
     repo: &Repository,
     store: &TaskStore,
-    override_budget: bool,
     allow_auth_revive: bool,
 ) -> Result<ExecOutcome> {
     let adapter_settings = ctx.settings;
@@ -665,9 +657,6 @@ fn execute_pending_markdownize_tasks(
             task.bbox_annotation_enabled.unwrap_or(false),
         );
         let caps = budget_cap_config(&budget_caps, &scope_id, markdownize_adapter_kind);
-        // F5: `hard_stop = false` (soft-stop) bypasses a cap denial exactly like
-        // `--override-budget` does — see `reserve_or_reuse_task_charge`'s doc.
-        let bypass_cap_denial = override_budget || !budget_caps.hard_stop;
         // Lane selection (04 §5.8 / 07 §5.5): decided BEFORE the reservation so
         // phase 1 records the matching `request_kind` ('batch' rows are what the
         // §5.8 recovery/poll machinery keys on).
@@ -733,15 +722,8 @@ fn execute_pending_markdownize_tasks(
         } else {
             RequestKind::Sync
         };
-        let charge = reserve_or_reuse_task_charge(
-            ctx,
-            &ledger,
-            &key,
-            candidate_usd,
-            &caps,
-            bypass_cap_denial,
-            request_kind,
-        )?;
+        let charge =
+            reserve_or_reuse_task_charge(ctx, &ledger, &key, candidate_usd, &caps, request_kind)?;
         let (intent_token, reserved_usd) = match charge {
             TaskChargeOutcome::BudgetExceeded(layer) => {
                 update_tasks_preserving_resource_holds(store, |candidate| {
@@ -1525,8 +1507,6 @@ pub(crate) fn budget_status(
         folder_remaining_usd: folder_remaining,
         cap_kind,
         device_per_adapter: caps.device_per_adapter,
-        hard_stop: caps.hard_stop,
-        warn_at_percent: caps.warn_at_percent,
         warned: warning.is_some(),
         warning,
         ledger_status: reason

@@ -256,8 +256,10 @@ AdapterRun:
 ### レーン別の価格解決
 
 `tools.toml` の宣言単価は Standard 単価とする。Batch 対応 online Adapter の Batch 単価は
-その 0.5 倍、realtime は Standard とする。予約見積りと usage 精算は同じレーン・同じ価格解決を使い、
-Batch 単価を設定へ直接書いて二重に割り引かない。レーン選択は [03-data-model.md §11](03-data-model.md)。
+その 0.5 倍、realtime は Standard とする。取り込みは Batch が既定で、`--realtime` が OCR と embedding
+の両方を即時レーンに切り替える。Batch 非対応の Adapter と検索時の query embedding は同期で実行する。
+予約見積りと usage 精算は同じレーン・同じ価格解決を使い、Batch 単価を設定へ直接書いて二重に割り引かない。
+レーン選択は [06-cli-spec.md §1](06-cli-spec.md)。
 
 ---
 
@@ -786,7 +788,7 @@ provider_scope_id()            下記の versioned credential-bound recovery sco
 
 Markdownize の Batch は 1 job = 1 task、custom_id = task の input_hash、job metadata は
 `intent_token / scope_id / adapter_kind / input_hash / tool_profile_hash`、upload filename は
-`kio-<intent_token>.jsonl` とする。レーンは設定・CLI で選択し、価格解決は §4 に従う。
+`kio-<intent_token>.jsonl` とする。レーンの選択と価格解決は §4 に従う。
 期限切れで実費不明なら予約額の Estimated 精算、未完了 entry が非課金の FAILED/CANCELLED は 0 精算とする。
 
 ---

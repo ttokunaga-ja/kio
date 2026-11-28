@@ -155,8 +155,7 @@ pub enum ReserveOrReuseOutcome {
 }
 
 /// Preserve the check/read/reserve relationship under one ledger write
-/// transaction.  `bypass_cap_denial` retains the documented override and
-/// soft-stop behaviour while still recording a phase-1 intent.
+/// transaction.
 pub fn reserve_or_reuse(
     db: &LedgerDb,
     key: &TaskKey,
@@ -164,7 +163,6 @@ pub fn reserve_or_reuse(
     caps: &BudgetCapConfig,
     request_kind: RequestKind,
     sync_effective_timeout_seconds: Option<i64>,
-    bypass_cap_denial: bool,
 ) -> Result<ReserveOrReuseOutcome> {
     db.write(|tx: &mut LedgerWriteTxn| {
         let conn = tx.connection();
@@ -198,19 +196,6 @@ pub fn reserve_or_reuse(
             sync_effective_timeout_seconds,
         )? {
             CapCheckResult::Allowed(outcome) | CapCheckResult::ExemptZeroCost(outcome) => {
-                Ok(ReserveOrReuseOutcome::Reserved {
-                    intent_token: outcome.intent_token,
-                    estimated_usd: candidate_usd,
-                })
-            }
-            CapCheckResult::Denied(_) if bypass_cap_denial => {
-                let outcome = super::ops_sql::phase1_intent(
-                    conn, tx.control(),
-                    key,
-                    request_kind,
-                    candidate_usd,
-                    sync_effective_timeout_seconds,
-                )?;
                 Ok(ReserveOrReuseOutcome::Reserved {
                     intent_token: outcome.intent_token,
                     estimated_usd: candidate_usd,
@@ -299,7 +284,7 @@ mod tests {
             device_per_adapter_cap: None,
         };
 
-        let err = reserve_or_reuse(&db, &key, 1.25, &caps, RequestKind::Sync, Some(300), false)
+        let err = reserve_or_reuse(&db, &key, 1.25, &caps, RequestKind::Sync, Some(300))
             .expect_err("a task sync retry must recover the existing attempt, never resend it");
         assert!(
             err.to_string().contains("KIO-E-SYNC-RESULT-UNKNOWN-001"),

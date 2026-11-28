@@ -5896,102 +5896,9 @@ fn assert_metered_sync_image_completion(dir: &TempDir, public_task: &Value) {
     assert_eq!(image_rows, 1);
 }
 
-// Scenario (b) — L2: budget-exceeded Paused tasks are sticky under a plain
-// `batch resume`, and `--override-budget` runs both adapters symmetrically.
-// Before L2, `resume --override-budget` re-paused markdownize (the override never
-// reached the executor's budget judgement) while embedding, being DB-driven, ran
-// even a Paused task without any override.
+// Resume rechecks both adapters against the current cap before sending.
 #[test]
-fn ct3_l2_budget_paused_resume_symmetry_across_adapters() {
-    let dir = canonical_tempdir();
-    // R9-2: the markdownize online task only exists for a non-text-native file, so
-    // the both-adapters budget-pause symmetry is exercised with a PDF (its
-    // deterministic baseline still produces chunks for the embedding adapter).
-    fs::write(
-        dir.path().join("budget.pdf"),
-        fake_pdf(&["スティッキー一時停止の対称性テスト本文です。"]),
-    )
-    .unwrap();
-    kio(&dir, &["init"]).assert().success();
-    initialize_paid_ledger(&dir);
-    approve_embed(&dir, "mock");
-    // A zero folder cap pauses BOTH adapters on budget.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[budget]\nmonthly_usd_cap = 0\n",
-    )
-    .unwrap();
-    // R11-2: the embedding enrichment DRIVEN inline by index budget-pauses here, so
-    // index reports exit 6 (docs/04 §5.6) with its full result JSON still on stdout.
-    let indexed = json_both_mock_code(&dir, &["index"], 6);
-    assert!(
-        indexed["paused_tasks"].as_u64().unwrap() > 0,
-        "index must disclose the budget-paused work: {indexed}"
-    );
-    let status = json_both_mock(&dir, &["status"]);
-    assert!(
-        is_budget_paused(&status, "markdownize"),
-        "markdownize must be budget-paused: {status}"
-    );
-    assert!(
-        is_budget_paused(&status, "embedding"),
-        "embedding must be budget-paused: {status}"
-    );
-
-    // resume WITHOUT override → both remain sticky-Paused (symmetry).
-    json_both_mock(&dir, &["batch", "resume"]);
-    let status = json_both_mock(&dir, &["status"]);
-    assert!(
-        is_budget_paused(&status, "markdownize"),
-        "markdownize must stay paused without override: {status}"
-    );
-    assert!(
-        is_budget_paused(&status, "embedding"),
-        "embedding must stay paused without override (L2 ii): {status}"
-    );
-
-    // resume WITH override → both execute to done (symmetry).
-    json_both_mock(&dir, &["batch", "resume", "--override-budget"]);
-    let status = json_both_mock(&dir, &["status"]);
-    assert!(
-        tasks_of_type(&status, "markdownize")
-            .iter()
-            .all(|task| task["status"] == "done"),
-        "override must run markdownize (L2 i): {status}"
-    );
-    let embedding_tasks = tasks_of_type(&status, "embedding");
-    assert!(
-        embedding_tasks
-            .iter()
-            .any(|task| task["embedding_target"]["kind"] == "chunk")
-    );
-    assert!(
-        embedding_tasks
-            .iter()
-            .any(|task| task["embedding_target"]["kind"] == "image")
-    );
-    for task in embedding_tasks {
-        match task["embedding_target"]["kind"].as_str() {
-            Some("chunk") => {
-                assert_eq!(task["status"], "done", "chunk work must complete: {status}")
-            }
-            Some("image") => {
-                // docs07 §5.3 supports PNG/JPEG and separately prices IMAGE;
-                // docs04 §5.4 requires the successful physical attempt claim.
-                assert_metered_sync_image_completion(&dir, task);
-            }
-            other => panic!("unexpected embedding target {other:?}: {status}"),
-        }
-    }
-}
-
-// An operator who raises a hard cap must be able to recheck the previously
-// paused work without using the cap-bypassing `--override-budget`.  The first
-// recheck deliberately leaves the cap at zero: it proves the command re-enters
-// the normal atomic reservation path and re-pauses both adapters without a send.
-// The second recheck raises the configured folder cap and completes both paths.
-#[test]
-fn ct3_l2_recheck_budget_enforces_the_current_cap_for_both_adapters() {
+fn ct3_plain_resume_enforces_the_current_cap_for_both_adapters() {
     let dir = canonical_tempdir();
     fs::write(
         dir.path().join("budget-recheck.pdf"),
@@ -6008,29 +5915,20 @@ fn ct3_l2_recheck_budget_enforces_the_current_cap_for_both_adapters() {
     .unwrap();
     json_both_mock_code(&dir, &["index"], 6);
 
-    let denied = json_both_mock_code(
-        &dir,
-        &["batch", "resume", "--recheck-budget", "--realtime"],
-        6,
-    );
-    assert_eq!(denied["recheck_budget"], true);
-    assert_eq!(denied["override_budget"], false);
+    json_both_mock_code(&dir, &["batch", "resume", "--realtime"], 6);
     let status = json_both_mock(&dir, &["status"]);
     assert!(
         is_budget_paused(&status, "markdownize") && is_budget_paused(&status, "embedding"),
         "the unchanged zero cap must keep both adapters paused: {status}"
     );
 
-    // Change only the configured cap, retaining `hard_stop = true`.  The CLI
-    // re-evaluates each reservation under this cap; it has no override bit.
+    // Raising the cap allows both adapters to reserve and run.
     fs::write(
         dir.path().join(".kio/config.toml"),
-        "[budget]\nmonthly_usd_cap = 1\nhard_stop = true\n[adapter.policy]\nallow_network = true\n",
+        "[budget]\nmonthly_usd_cap = 1\n[adapter.policy]\nallow_network = true\n",
     )
     .unwrap();
-    let resumed = json_both_mock(&dir, &["batch", "resume", "--recheck-budget", "--realtime"]);
-    assert_eq!(resumed["recheck_budget"], true);
-    assert_eq!(resumed["override_budget"], false);
+    json_both_mock(&dir, &["batch", "resume", "--realtime"]);
     let status = json_both_mock(&dir, &["status"]);
     assert!(
         tasks_of_type(&status, "markdownize")
@@ -6220,17 +6118,13 @@ fn ct3_l2_image_reservation_cap_denies_both_lanes_until_rechecked() {
             .collect::<Vec<_>>();
         store.replace_all(&embedding).unwrap();
     }
-    // Plain resume keeps the same sticky budget hold, just as TEXT does.
-    json_success_embed(&dir, "mock", &["batch", "resume"]);
-    assert_image_not_admitted();
     let capture = dir.path().join("image-cap-batch-capture.jsonl");
     let attribution = dir.path().join("image-cap-batch-attribution.json");
     let script = serde_json::json!({"job_name":"batches/image-cap", "capture_path":capture,
         "attribution_path":attribution,"state_sequence":["BATCH_STATE_PENDING"]})
     .to_string();
-    // Default Batch IMAGE reserves .0018432, also above this cap. Explicit
-    // recheck prevents a sticky pause alone from masquerading as admission.
-    let denied = kio(&dir, &["batch", "resume", "--recheck-budget"])
+    // Default Batch IMAGE reserves .0018432, also above this cap.
+    let denied = kio(&dir, &["batch", "resume"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .arg("--json")
@@ -6240,8 +6134,6 @@ fn ct3_l2_image_reservation_cap_denies_both_lanes_until_rechecked() {
         .stdout
         .clone();
     let denied: Value = serde_json::from_slice(&denied).unwrap();
-    assert_eq!(denied["recheck_budget"], true);
-    assert_eq!(denied["override_budget"], false);
     assert_eq!(
         denied["tasks_paused"], 1,
         "the image-only cap decision must reach the Batch result: {denied}"
@@ -6253,7 +6145,7 @@ fn ct3_l2_image_reservation_cap_denies_both_lanes_until_rechecked() {
     );
 
     set_embedding_adapter_cap(&dir, 1.0);
-    kio(&dir, &["batch", "resume", "--recheck-budget"])
+    kio(&dir, &["batch", "resume"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .arg("--json")

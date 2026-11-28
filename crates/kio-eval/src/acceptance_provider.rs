@@ -344,7 +344,7 @@ fn run_mistral(
         root,
         scope,
         "index-batch",
-        &["--json", "index", "--online", "--batch"],
+        &["--json", "index", "--online"],
         Provider::Mistral,
         key,
     )?;
@@ -424,7 +424,7 @@ fn run_gemini(
         root,
         scope,
         "index-batch",
-        &["--json", "index", "--online", "--batch"],
+        &["--json", "index", "--online"],
         Provider::Gemini,
         key,
     )?;
@@ -919,7 +919,7 @@ mod child_tests {
             &root,
             super::ChildCommand {
                 stage: "index-batch",
-                args: &["--json", "index", "--online", "--batch"],
+                args: &["--json", "index", "--online"],
                 timeout: super::COMMAND_TIMEOUT,
             },
             Provider::Mistral,

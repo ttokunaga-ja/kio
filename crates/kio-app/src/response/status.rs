@@ -57,8 +57,6 @@ pub struct BudgetStatusResponse {
     pub folder_remaining_usd: Option<f64>,
     pub cap_kind: Option<BudgetCapKind>,
     pub device_per_adapter: BTreeMap<String, f64>,
-    pub hard_stop: bool,
-    pub warn_at_percent: u8,
     pub warned: bool,
     pub warning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

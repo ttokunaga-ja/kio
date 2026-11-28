@@ -11,8 +11,7 @@ use crate::egress::record_quarantine_candidates;
 use crate::egress::release_markdownize_secret_holds;
 use crate::egress::secrets_send_approved;
 use crate::egress::write_approval_record;
-use crate::embedding::admission::LaneOverride;
-use crate::embedding::admission::resolve_invocation_lane;
+use crate::embedding::admission::set_invocation_lane;
 use crate::embedding::admission::{embedding_execution, embedding_is_online};
 use crate::embedding::batch::poll_batch_embedding_jobs;
 use crate::embedding::executor::generate_scope_embeddings;
@@ -386,8 +385,8 @@ fn finalize_deferred_budget(
                     estimated_usd: deferred.estimated_usd,
                     adapter_id: None,
                 };
-                let decision = evaluate_budget_with_caps(&estimate, device, folder, false);
-                let (status, reason) = if !decision.allowed && caps.hard_stop {
+                let decision = evaluate_budget_with_caps(&estimate, device, folder);
+                let (status, reason) = if !decision.allowed {
                     (TaskStatus::Paused, "budget_exceeded")
                 } else {
                     (TaskStatus::Pending, deferred.ready_reason.as_str())
@@ -509,7 +508,6 @@ fn run_index_for_repo_inner(
     if !args.preview {
         crate::scope_access::validate_writer_registration(ctx.cwd(), repo)?;
     }
-    let lane_override = LaneOverride::new(args.realtime, args.batch);
     let mut child_discovery = if discover_children && args.preview {
         Some(discover_child_page(repo, None)?)
     } else {
@@ -518,11 +516,7 @@ fn run_index_for_repo_inner(
     // Resolve the invocation lane BEFORE anything plans or prices a send: the
     // OCR lane selection and both reservation estimates read it, and by ruling
     // OCR and embedding must never end up on different lanes.
-    resolve_invocation_lane(
-        lane_override,
-        Some(&repo.kio_dir().join("config.toml")),
-        ctx.control,
-    )?;
+    set_invocation_lane(args.realtime);
     // Validate the adapter input policy before planning. Its size limit is
     // applied when the adapter input is prepared for a send.
     crate::settings::effective_max_input_bytes(repo)?;
@@ -1833,7 +1827,7 @@ pub(crate) fn compute_index_status(
                 // has agents render this flag as "(budget により一時停止中)", so a Tier B
                 // `secrets_tier_b_hold` — which costs nothing and is cleared by
                 // `--send-secrets`, never by raising a cap — was steering them to
-                // `--override-budget` while `device_remaining_usd` sat untouched at its full
+                // `kio batch resume` while `device_remaining_usd` sat untouched at its full
                 // cap. It is still outstanding work, so it stays in `pending`.
                 TaskStatus::Paused => {
                     pending += 1;
@@ -2121,16 +2115,11 @@ fn run_reindex_response(ctx: &Invocation<'_>, args: ReindexArgs) -> Result<Reind
         online: args.online,
         offline: args.offline,
     };
-    let lane_override = LaneOverride::new(args.realtime, args.batch);
     // Recovery-capable opening only binds and reads durable scope authority;
     // reject scope denial before any writer/recovery or derived-state mutation.
     let repo = ctx.open_recovery_repository()?;
     let publication_policy = admit_scope_writer(&repo)?;
-    resolve_invocation_lane(
-        lane_override,
-        Some(&repo.kio_dir().join("config.toml")),
-        ctx.control,
-    )?;
+    set_invocation_lane(args.realtime);
     if parsed.at.is_none() {
         if !parsed.force {
             return Err(KioError::invalid_usage(
@@ -2397,7 +2386,6 @@ fn run_reindex_response(ctx: &Invocation<'_>, args: ReindexArgs) -> Result<Reind
         ctx,
         &repo,
         embedding_online,
-        false,
         false,
         report.enrichment_replay.as_mut(),
     )?;

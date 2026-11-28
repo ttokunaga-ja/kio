@@ -44,7 +44,6 @@ fn reserve(db: &LedgerDb, request_kind: RequestKind) -> EmbeddingJob {
             caps: &caps,
             request_kind,
             timeout_seconds: Some(300),
-            bypass_cap_denial: false,
             binding: &binding,
         },
     )

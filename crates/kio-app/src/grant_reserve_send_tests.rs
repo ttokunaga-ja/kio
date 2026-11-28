@@ -29,7 +29,6 @@ fn index_args(online: bool) -> IndexArgs {
         online,
         offline: !online,
         realtime: online,
-        batch: false,
     }
 }
 

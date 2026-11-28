@@ -145,7 +145,7 @@ pub(crate) fn generate_scope_embeddings(
         embedding_online_allowed(adapter_settings, repo, args.offline, args.online, args.yes)?;
     // R11-2: return the enrichment outcome (was discarded) so `run_index` can disclose
     // it and raise the exit code on auth/budget-pause.
-    run_embedding_enrichment(ctx, repo, online, false, false, replay)
+    run_embedding_enrichment(ctx, repo, online, false, replay)
 }
 
 /// Core enrichment pass shared by `kio index` (inline) and `kio batch
@@ -156,7 +156,6 @@ pub(crate) fn run_embedding_enrichment(
     ctx: &Invocation<'_>,
     repo: &Repository,
     online: bool,
-    override_budget: bool,
     allow_auth_revive: bool,
     replay: Option<&mut RebuildAuthorities>,
 ) -> Result<ExecOutcome> {
@@ -171,7 +170,6 @@ pub(crate) fn run_embedding_enrichment(
         },
         repo,
         online,
-        override_budget,
         allow_auth_revive,
         None,
         replay,
@@ -200,7 +198,6 @@ pub(crate) fn run_historical_embedding_enrichment(
         repo,
         online,
         false,
-        false,
         Some((selected_instances, selected_tree_config_hash)),
         None,
     )
@@ -210,7 +207,6 @@ fn run_embedding_enrichment_for_instances(
     invocation: Invocation<'_>,
     repo: &Repository,
     online: bool,
-    override_budget: bool,
     allow_auth_revive: bool,
     selected: Option<(&[RetainedNormalizedInstance], &str)>,
     mut replay: Option<&mut RebuildAuthorities>,
@@ -475,7 +471,6 @@ fn run_embedding_enrichment_for_instances(
             secrets_approved,
             execution_allowed: execute_now,
             model_missing,
-            override_budget,
         },
     )?;
     if model_missing {
@@ -548,16 +543,9 @@ fn run_embedding_enrichment_for_instances(
         return Ok(outcome);
     }
 
-    // L2(ii)/L7: skip chunks whose embedding task is sticky budget-Paused (unless
-    // override) or a Failed task that is not retry-eligible (unelapsed backoff or
-    // non-retryable) — the same lifecycle semantics markdownize already honors.
-    let embeddable = filter_embeddable_by_task_state(
-        &task_store,
-        sendable,
-        &profile,
-        override_budget,
-        invocation.control,
-    )?;
+    // Skip budget holds and failures that are not yet eligible to retry.
+    let embeddable =
+        filter_embeddable_by_task_state(&task_store, sendable, &profile, invocation.control)?;
     if embeddable.is_empty() {
         return Ok(outcome);
     }
@@ -582,8 +570,7 @@ fn run_embedding_enrichment_for_instances(
     // Deferred task updates do not own the physical attempt or its recovery.
     // 07 §5.3 の 2026-07-24 訂正: the Batch lane is the default (half rate). It
     // SUBMITS and returns; results are collected by `poll_batch_embedding_jobs`
-    // from `kio batch resume` or any later write command. `--realtime` (and a
-    // `[adapter] lane = "realtime"` config) selects the synchronous path below,
+    // from `kio batch resume` or any later write command. `--realtime` selects the synchronous path below,
     // which completes inside this invocation at double the rate.
     // 05 §1.8 write-through. Accumulated across every batch and flushed once
     // per exit path: the replica is a separate database, so folding the write
@@ -614,7 +601,6 @@ fn run_embedding_enrichment_for_instances(
             &embeddable,
             &scope_id,
             &budget_caps,
-            override_budget,
             &current_policy,
             &embedding_context.projection,
             &mut batch_transitions,
@@ -1088,7 +1074,6 @@ fn run_embedding_enrichment_for_instances(
                     timeout_seconds: Some(
                         crate::ledger_access::TASK_SYNC_EFFECTIVE_TIMEOUT_SECONDS,
                     ),
-                    bypass_cap_denial: override_budget || !budget_caps.hard_stop,
                     binding: &binding,
                 },
             )

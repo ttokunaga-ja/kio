@@ -1053,8 +1053,6 @@ online Adapter の外部支出を制御するため budget guardrail を適用�
 # ~/.config/kio/config.toml — device cap (正。デバイス上の全 .kio の合算に適用)
 [budget]
 monthly_usd_cap = 50.0
-warn_at_percent = 80
-hard_stop = true
 [budget.per_adapter]
 markdownize = 30.0
 embedding = 15.0
@@ -1184,10 +1182,9 @@ CREATE TABLE ledger_metadata (
     sequence INTEGER NOT NULL CHECK (sequence >= 0)
 ) WITHOUT ROWID;
 ```
-- 以下の cap pause / recheck / override は有料処理だけに適用し、無料 local task を止めない。
+- 上限による停止と再判定は有料処理に適用する。
 - いずれかの cap 超過時、走行中タスクは完了させ、新規タスクは `paused` 状態へ。`kio status` は超過した cap の種別 (`device` | `folder`) と scope を表示する
-- configured cap を上げた後は `kio batch resume --recheck-budget` で budget pause を Pending に戻し、**各** markdownize / embedding の新規 reservation 時点で現在の device / folder cap を原子的に再判定する。したがって、新しい cap にも収まらない task は Adapter を呼ばず再び `paused` のままになる。`--recheck-budget` は cap を無視しない。
-- `kio batch resume --override-budget` は明示的な別操作で、当月の device cap / folder cap の両方を無視して再開する。override は markdownize / embedding **両 Adapter の budget 判定に対称に**効く。`--recheck-budget` も `--override-budget` も指定しない `kio batch resume` は budget 超過 pause タスクを markdownize / embedding いずれも据え置き (sticky)、他要因の pause のみ再開する
+- `kio batch resume` は予算停止したタスクを再開し、各 markdownize / embedding の新規予約時に、現行の端末・フォルダー・Adapter 別上限を原子的に再判定する。収まらないタスクは送信せず再び停止する。端末またはフォルダーの当月支出が上限の 80% に達すると警告する。
 - 無料ローカル実行は本節冒頭の local execution state に記録する (= cap に効かない)。
 
 **resume / retry / reindex が駆動する enrichment**: `kio batch resume` / `kio batch retry` は online markdownize タスクに加え、**embedding enrichment パスも駆動する** (embedding タスクは現行世代の live chunk 集合から DB 駆動で再検出される。承認要否は descriptor の外部作用に従い、HTTP embedding は自身の承認行を見る、[07-adapter-spec.md §3](07-adapter-spec.md))。同様に `kio reindex --regenerate` / `kio repair rebuild-db` は rebuild 後に enrichment を実行し、新世代 chunk の embedding を追随させる (§4.6)。`--offline` では外部ネットワーク dispatch を伴う embedding だけを enqueue のみとし `index_status` ([05-runtime.md §1.7](05-runtime.md)) に pending として可視化する。準備済み EG2 と承認済み loopback は §5.4 と current policy を満たせば `--offline` でも実行する。retry の失敗タスクは backoff / retry 予算 (§5.3) を尊重し、`next_retry_at` 未来または非 retryable の embedding タスクを持つ chunk は enrichment 対象から除外する。**`kio batch resume` / `retry` / `kio reindex --regenerate` が online 成果 (normalized / chunk) を finalize したときも、必要な snapshot と tagged publication event を同じ publication protocol で確定する**。chunk が検索対象になるのは、その event が introduction commit の tree config と exact normalized unit を認証した後だけである ([05-runtime.md §1.6](05-runtime.md))

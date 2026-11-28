@@ -49,7 +49,7 @@ impl Fixture {
         if !config.exists() {
             support::create_private_child_dir(&fixture.home.join("config"), "kio");
         }
-        let bytes = b"[budget]\nmonthly_usd_cap = 0.0\nhard_stop = true\n[budget.per_adapter]\nembedding = 0.0\n";
+        let bytes = b"[budget]\nmonthly_usd_cap = 0.0\n[budget.per_adapter]\nembedding = 0.0\n";
         #[cfg(windows)]
         support::write_private_fixture_file(&config, "config.toml", bytes);
         #[cfg(not(windows))]

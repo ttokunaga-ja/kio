@@ -2,10 +2,9 @@ use crate::batch::command::confirm_repair_prune;
 use crate::commands::RepairArgs;
 use crate::commands::RepairOperation;
 use crate::egress::embedding_online_allowed;
-use crate::embedding::admission::LaneOverride;
 use crate::embedding::admission::declared_embedding_profile;
 use crate::embedding::admission::embedding_execution;
-use crate::embedding::admission::resolve_invocation_lane;
+use crate::embedding::admission::set_invocation_lane;
 use crate::embedding::batch::poll_batch_embedding_jobs;
 use crate::embedding::executor::run_embedding_enrichment;
 use crate::index::chunk_ledger::ensure_purge_epoch_initialized;
@@ -155,14 +154,7 @@ fn run_repair_with_reads(
         None => repo,
     };
     if let RepairOperation::RebuildDb(rebuild) = &args.operation {
-        // `rebuild-db`'s post-rebuild enrichment can send, so it takes the same
-        // invocation lane every other sending command does — scope config
-        // included, which is why this waits for the repository.
-        resolve_invocation_lane(
-            LaneOverride::new(rebuild.realtime, rebuild.batch),
-            Some(&repo.kio_dir().join("config.toml")),
-            ctx.control,
-        )?;
+        set_invocation_lane(rebuild.realtime);
     }
     // `repair verify-objects` is the recovery observer for an interrupted
     // receipt-first GC sweep. It must report the bounded incomplete state,
@@ -420,7 +412,6 @@ fn run_rebuild_db_locked(
             ctx,
             repo,
             embedding_online,
-            false,
             false,
             report.enrichment_replay.as_mut(),
         )?

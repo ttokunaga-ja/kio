@@ -76,7 +76,7 @@ use approvals::{
 };
 pub use logging::{
     DEFAULT_LOG_RETENTION_DAYS, append_error_log, append_event_log, append_jsonl_rotating,
-    append_warn_log, read_adapter_lane, read_logs_retention_days,
+    append_warn_log, read_logs_retention_days,
 };
 pub(crate) use logging::{append_jsonl_rotating_with_control, append_observation};
 #[cfg(test)]
@@ -2023,10 +2023,9 @@ mod tests {
         ArchiveLimits, PendingNormalizeRef, RELEASED_LOCK_PID, Repository, StoreLock,
         TREE_ENTRY_WARNING_THRESHOLD, append_jsonl_rotating, civil_from_days, format_unix_seconds,
         format_utc_seconds, open_scope_file_nofollow, parse_utc_seconds, prune_rotated_logs,
-        publish_network_approval, read_adapter_lane, read_logs_retention_days,
-        read_network_approval_pending, read_network_approvals, redact_context,
-        redact_message_paths, revoke_network_approval, rotate_stale_log,
-        write_network_approval_pending,
+        publish_network_approval, read_logs_retention_days, read_network_approval_pending,
+        read_network_approvals, redact_context, redact_message_paths, revoke_network_approval,
+        rotate_stale_log, write_network_approval_pending,
     };
     use super::{enforce_config_semantics, enforce_scope_config_semantics};
     use crate::cas::canonical_json_bytes;
@@ -4885,27 +4884,6 @@ mod tests {
         // to trip for this tiny chain.
         assert!(!repo.log().unwrap().truncated);
     }
-    #[test]
-    fn adapter_lane_reads_only_the_two_declared_values() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        // Absent key / absent file → the caller keeps its own default.
-        assert_eq!(read_adapter_lane(&path), None);
-        std::fs::write(&path, "[chunking]\nstrategy = \"heading\"\n").unwrap();
-        assert_eq!(read_adapter_lane(&path), None);
-        // Both declared values round-trip.
-        std::fs::write(&path, "[adapter]\nlane = \"batch\"\n").unwrap();
-        assert_eq!(read_adapter_lane(&path).as_deref(), Some("batch"));
-        std::fs::write(&path, "[adapter]\nlane = \"realtime\"\n").unwrap();
-        assert_eq!(read_adapter_lane(&path).as_deref(), Some("realtime"));
-        // Anything else is ignored here; the JSON schema is what rejects it
-        // loudly at startup, and this defensive read must not invent a lane.
-        std::fs::write(&path, "[adapter]\nlane = \"sometimes\"\n").unwrap();
-        assert_eq!(read_adapter_lane(&path), None);
-        std::fs::write(&path, "[adapter]\nlane = 3\n").unwrap();
-        assert_eq!(read_adapter_lane(&path), None);
-    }
-
     #[test]
     fn tool_lock_canonicalization_rejects_unknown_inner_fields() {
         let value = serde_json::json!({

@@ -279,7 +279,6 @@ impl Reconcile for LocalReconciler {
                     online: false,
                     offline: true,
                     realtime: false,
-                    batch: false,
                 },
             )
         })();

@@ -48,8 +48,6 @@ pub struct BatchCounts {
 #[derive(Debug, Serialize)]
 pub struct BatchResumeResponse {
     pub status: String,
-    pub recheck_budget: bool,
-    pub override_budget: bool,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub mistral_failures: BTreeSet<MistralBatchFailure>,
     #[serde(flatten)]

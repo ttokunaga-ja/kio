@@ -138,7 +138,6 @@ pub(crate) struct ImageEnrichmentRequest<'a> {
     pub(crate) secrets_approved: bool,
     pub(crate) execution_allowed: bool,
     pub(crate) model_missing: bool,
-    pub(crate) override_budget: bool,
 }
 
 pub(crate) fn run_image_embedding_enrichment(
@@ -155,7 +154,6 @@ pub(crate) fn run_image_embedding_enrichment(
         secrets_approved,
         execution_allowed,
         model_missing,
-        override_budget,
     } = request;
     // A text-only rebuild already authenticated its staged units. There is
     // no image authority to resolve until a chunk actually cites an image.
@@ -399,14 +397,6 @@ pub(crate) fn run_image_embedding_enrichment(
                     && execution_allowed)
             {
                 Some(admitted_pending)
-            } else if existing.status == TaskStatus::Paused
-                && existing.hold_reason == Some(HoldReason::Budget)
-                && execution_allowed
-                && (free_execution || ledger.is_some())
-                && exclusion.is_none()
-                && override_budget
-            {
-                Some((TaskStatus::Pending, None))
             } else if (existing.status != TaskStatus::Done
                 && existing.status != TaskStatus::Skipped
                 && exclusion.is_some())
@@ -595,7 +585,6 @@ pub(crate) fn run_image_embedding_enrichment(
                     plan,
                     prepared,
                     image_authority.requires_secret_approval(image_hash),
-                    override_budget,
                 )? {
                     crate::embedding::batch::ImageBatchDispatch::Sync(prepared) => prepared,
                     crate::embedding::batch::ImageBatchDispatch::Handled(batch_outcome) => {
@@ -951,7 +940,6 @@ pub(crate) fn run_image_embedding_enrichment(
                     timeout_seconds: Some(
                         crate::ledger_access::TASK_SYNC_EFFECTIVE_TIMEOUT_SECONDS,
                     ),
-                    bypass_cap_denial: override_budget || !budget_caps.hard_stop,
                     binding: &binding,
                 },
             )

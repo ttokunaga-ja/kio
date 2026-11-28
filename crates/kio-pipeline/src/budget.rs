@@ -19,19 +19,7 @@ use crate::{PipelineError, Result};
 
 pub const DEFAULT_DEVICE_MONTHLY_USD_CAP: f64 = 50.0;
 
-/// F5 defaults (docs/04 §5.4). When `[budget]` omits these keys the behavior is
-/// the historical one: a hard pause at the cap, warning once spend reaches 80% of
-/// a cap.
-pub const DEFAULT_WARN_AT_PERCENT: u8 = 80;
-pub const DEFAULT_HARD_STOP: bool = true;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BudgetConfig {
-    pub monthly_usd_cap: f64,
-    pub warn_at_percent: u8,
-    pub hard_stop: bool,
-    pub per_adapter: BTreeMap<String, f64>,
-}
+const WARN_AT_PERCENT: f64 = 80.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,13 +56,6 @@ pub struct BudgetCaps {
     // `read_budget_config` rejects a non-empty `[budget.per_adapter]` on the
     // FOLDER path outright (`KIO-E-CONFIG-SCHEMA-001`) rather than parsing it
     // into a value nothing may act on.
-    /// F5: `false` = soft-stop (record the charge and continue over cap); `true`
-    /// (default) = hard pause at the cap. The folder `.kio/config.toml` value
-    /// overrides the device value when present.
-    pub hard_stop: bool,
-    /// F5: emit a non-blocking warning once device or folder spend reaches this
-    /// percentage of its cap. Default 80. Folder overrides device when present.
-    pub warn_at_percent: u8,
 }
 
 #[must_use]
@@ -82,16 +63,7 @@ pub fn evaluate_budget_with_caps(
     estimate: &BudgetEstimate,
     device_remaining_usd: f64,
     folder_remaining_usd: Option<f64>,
-    override_budget: bool,
 ) -> BudgetDecision {
-    if override_budget {
-        return BudgetDecision {
-            allowed: true,
-            cap_kind: None,
-            remaining_usd: f64::INFINITY,
-            warning: Some("budget override active".to_owned()),
-        };
-    }
     let (effective_remaining, cap_kind) = match folder_remaining_usd {
         Some(folder) if folder <= device_remaining_usd => (folder, Some(BudgetCapKind::Folder)),
         _ => (device_remaining_usd, Some(BudgetCapKind::Device)),
@@ -145,30 +117,19 @@ pub fn read_budget_policy(
             .unwrap_or(DEFAULT_DEVICE_MONTHLY_USD_CAP),
         folder_monthly_usd_cap: folder.monthly_usd_cap,
         device_per_adapter: device.per_adapter,
-        // F5: the more specific folder config overrides the device config; absent
-        // both, the historical default (hard pause / warn at 80%).
-        hard_stop: folder
-            .hard_stop
-            .or(device.hard_stop)
-            .unwrap_or(DEFAULT_HARD_STOP),
-        warn_at_percent: folder
-            .warn_at_percent
-            .or(device.warn_at_percent)
-            .unwrap_or(DEFAULT_WARN_AT_PERCENT),
     })
 }
 
 /// F5: the non-blocking budget warning, or `None` when neither cap has crossed
-/// `warn_at_percent`. Reports the layer (`device`/`folder`) at the higher
+/// 80%. Reports the layer (`device`/`folder`) at the higher
 /// percentage. A zero or absent cap is skipped (a zero cap already hard-pauses).
 #[must_use]
 pub fn budget_warning(caps: &BudgetCaps, device_spent: f64, folder_spent: f64) -> Option<String> {
-    let threshold = f64::from(caps.warn_at_percent);
     let mut worst: Option<(f64, &'static str)> = None;
     let mut consider = |spent: f64, cap: f64, layer: &'static str| {
         if cap > 0.0 {
             let pct = spent / cap * 100.0;
-            if pct >= threshold && worst.is_none_or(|(best, _)| pct > best) {
+            if pct >= WARN_AT_PERCENT && worst.is_none_or(|(best, _)| pct > best) {
                 worst = Some((pct, layer));
             }
         }
@@ -184,8 +145,6 @@ pub fn budget_warning(caps: &BudgetCaps, device_spent: f64, folder_spent: f64) -
 struct ParsedBudgetConfig {
     monthly_usd_cap: Option<f64>,
     per_adapter: BTreeMap<String, f64>,
-    hard_stop: Option<bool>,
-    warn_at_percent: Option<u8>,
 }
 
 fn read_budget_config(config_path: impl AsRef<Path>) -> Result<ParsedBudgetConfig> {
@@ -272,31 +231,9 @@ fn read_budget_config(config_path: impl AsRef<Path>) -> Result<ParsedBudgetConfi
             )));
         }
     }
-    // F5: `hard_stop` (bool) and `warn_at_percent` (0..=100) are documented in
-    // docs/04 §5.4. `None` = key absent → the caller applies the default.
-    let hard_stop = budget
-        .and_then(|value| value.get("hard_stop"))
-        .and_then(toml::Value::as_bool);
-    let warn_at_percent = match budget
-        .and_then(|value| value.get("warn_at_percent"))
-        .and_then(toml::Value::as_integer)
-    {
-        Some(percent) => {
-            if !(0..=100).contains(&percent) {
-                return Err(PipelineError::Schema(format!(
-                    "budget.warn_at_percent must be between 0 and 100 at {}: {percent}",
-                    path.display()
-                )));
-            }
-            Some(percent as u8)
-        }
-        None => None,
-    };
     Ok(ParsedBudgetConfig {
         monthly_usd_cap,
         per_adapter,
-        hard_stop,
-        warn_at_percent,
     })
 }
 
@@ -312,9 +249,7 @@ mod tests {
         for invalid in [
             "[budget]\nmonthly_usd_capp = 1\n",
             "budget = 'bad'\n",
-            "[budget]\nhard_stop = 'bad'\n",
             "[budget]\nmonthly_usd_cap = 'bad'\n",
-            "[budget]\nwarn_at_percent = 'bad'\n",
             "[budget.per_adapter]\nembedding = 'bad'\n",
             "[budegt]\nmonthly_usd_cap = 1\n",
         ] {
@@ -357,29 +292,28 @@ mod tests {
             estimated_usd: 12.0,
             adapter_id: Some("mistral".to_owned()),
         };
-        let denied = evaluate_budget_with_caps(&estimate, 50.0, Some(10.0), false);
+        let denied = evaluate_budget_with_caps(&estimate, 50.0, Some(10.0));
         assert!(!denied.allowed);
         assert_eq!(denied.cap_kind, Some(BudgetCapKind::Folder));
         assert_eq!(denied.remaining_usd, 10.0);
-
-        let allowed = evaluate_budget_with_caps(&estimate, 50.0, Some(10.0), true);
-        assert!(allowed.allowed);
-        assert_eq!(allowed.cap_kind, None);
     }
 
-    // F5: the pure warning crosses at `warn_at_percent` of whichever cap is higher;
+    // The warning reports the highest percentage across the caps;
     // below the threshold it is silent.
     #[test]
-    fn f5_budget_warning_crosses_threshold_and_reports_worst_layer() {
+    fn budget_warning_crosses_threshold_and_reports_worst_layer() {
         let caps = BudgetCaps {
             device_monthly_usd_cap: 100.0,
             folder_monthly_usd_cap: Some(10.0),
             device_per_adapter: BTreeMap::new(),
-            hard_stop: true,
-            warn_at_percent: 80,
         };
         // Both below 80% → no warning.
         assert_eq!(budget_warning(&caps, 50.0, 5.0), None);
+        assert_eq!(budget_warning(&caps, 79.9, 7.99), None);
+        assert_eq!(
+            budget_warning(&caps, 80.0, 5.0).as_deref(),
+            Some("device budget at 80% of cap")
+        );
         // Device at 85% → warn device.
         assert_eq!(
             budget_warning(&caps, 85.0, 5.0).as_deref(),
@@ -390,41 +324,6 @@ mod tests {
             budget_warning(&caps, 85.0, 9.5).as_deref(),
             Some("folder budget at 95% of cap")
         );
-    }
-
-    // F5: absent keys resolve to the historical default (hard pause / warn 80), and
-    // the more specific folder config overrides the device config.
-    #[test]
-    fn f5_hard_stop_and_warn_at_percent_parse_and_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let device = dir.path().join("device.toml");
-        let folder = dir.path().join("folder.toml");
-
-        // Both files absent → defaults.
-        let defaults = read_budget_policy(&device, &folder).unwrap();
-        assert!(defaults.hard_stop);
-        assert_eq!(defaults.warn_at_percent, DEFAULT_WARN_AT_PERCENT);
-
-        // Device sets soft-stop + warn 70; folder overrides warn to 90.
-        std::fs::write(
-            &device,
-            "[budget]\nhard_stop = false\nwarn_at_percent = 70\n",
-        )
-        .unwrap();
-        std::fs::write(&folder, "[budget]\nwarn_at_percent = 90\n").unwrap();
-        let resolved = read_budget_policy(&device, &folder).unwrap();
-        assert!(!resolved.hard_stop, "device hard_stop=false must apply");
-        assert_eq!(resolved.warn_at_percent, 90, "folder overrides device");
-    }
-
-    #[test]
-    fn f5_warn_at_percent_out_of_range_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let device = dir.path().join("device.toml");
-        let folder = dir.path().join("folder.toml");
-        std::fs::write(&device, "[budget]\nwarn_at_percent = 150\n").unwrap();
-        let err = read_budget_policy(&device, &folder).unwrap_err();
-        assert!(matches!(err, PipelineError::Schema(_)), "got {err:?}");
     }
 
     // QA12 (1b46cbb5:tasks/step4b-contract-tests-p3a.md §D, arbitration #2): folder

@@ -879,7 +879,7 @@ fn ct2_budget_001_two_layer_cap_uses_min_remaining() {
         estimated_usd: 12.0,
         adapter_id: Some("mistral".to_owned()),
     };
-    let decision = evaluate_budget_with_caps(&estimate, 50.0, Some(10.0), false);
+    let decision = evaluate_budget_with_caps(&estimate, 50.0, Some(10.0));
     assert_eq!(decision.remaining_usd, 10.0);
     assert_eq!(decision.cap_kind, Some(BudgetCapKind::Folder));
 }
@@ -892,20 +892,9 @@ fn ct2_budget_002_cap_reached_pauses_new_tasks() {
         estimated_usd: 12.0,
         adapter_id: None,
     };
-    let decision = evaluate_budget_with_caps(&estimate, 8.0, None, false);
+    let decision = evaluate_budget_with_caps(&estimate, 8.0, None);
     assert!(!decision.allowed);
     assert_eq!(decision.cap_kind, Some(BudgetCapKind::Device));
-}
-
-#[test]
-fn ct2_budget_003_override_budget_ignores_caps() {
-    let estimate = BudgetEstimate {
-        scope_id: "scope".to_owned(),
-        task_type: TaskType::Markdownize,
-        estimated_usd: 1000.0,
-        adapter_id: None,
-    };
-    assert!(evaluate_budget_with_caps(&estimate, 0.0, Some(0.0), true).allowed);
 }
 
 #[test]
@@ -1678,7 +1667,7 @@ fn r11_2_batch_resume_budget_pause_exits_6() {
         "[budget]\nmonthly_usd_cap = 50\n[budget.per_adapter]\nmarkdownize = 0.0\n",
     )
     .unwrap();
-    let mut command = kio(&dir, ["batch", "resume", "--batch", "--json"]);
+    let mut command = kio(&dir, ["batch", "resume", "--json"]);
     let assertion = command
         .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")
         .assert()
@@ -1695,10 +1684,7 @@ fn r11_2_batch_resume_budget_pause_exits_6() {
         "{pause}"
     );
     assert!(pause.contains("reservation needs USD "), "{pause}");
-    assert!(
-        pause.contains("`kio batch resume --recheck-budget --online --batch`"),
-        "{pause}"
-    );
+    assert!(pause.contains("`kio batch resume`"), "{pause}");
     assert_eq!(pauses.next(), None, "{stderr}");
     assert!(
         resumed["tasks_paused"].as_u64().unwrap() > 0,
@@ -1740,61 +1726,10 @@ fn f1_offline_baseline_never_creates_a_ledger() {
     );
 }
 
-// F5: `hard_stop = false` is a soft-stop — an over-cap online task is NOT paused;
-// it runs and its real charge is appended to the ledger (so spend is visible to
-// `warn_at_percent`) instead of pausing at the cap.
-#[test]
-fn f5_soft_stop_runs_over_cap_and_records_charge() {
-    let dir = scope();
-    initialize_paid_ledger(&dir);
-    approve_all_adapters(&dir);
-    // R9-2: the over-cap online-task fixture is a PDF (text-native files enqueue no
-    // online task, so there would be nothing to soft-stop).
-    fs::write(dir.path().join("a.pdf"), fake_pdf(&["soft stop body"])).unwrap();
-    // Folder cap 0 with soft-stop: any charge is over cap, but must not pause.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[budget]\nmonthly_usd_cap = 0\nhard_stop = false\n",
-    )
-    .unwrap();
-    json_success(&dir, ["index", "--yes"]);
-    let after_index = json_success(&dir, ["status"]);
-    assert!(
-        !after_index["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|task| task["type"] == "markdownize" && task["status"] == "paused"),
-        "soft-stop must not pause the over-cap online task: {after_index}"
-    );
-
-    json_success_with_env(
-        &dir,
-        ["batch", "resume"],
-        &[(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")],
-    );
-    let charged = ledger_lines(&dir).into_iter().any(|entry| {
-        entry["adapter_kind"] == "markdownize" && entry["usd"].as_f64().unwrap_or_default() > 0.0
-    });
-    assert!(
-        charged,
-        "soft-stop must append the over-cap charge to the ledger"
-    );
-    let done = json_success(&dir, ["status"]);
-    assert!(
-        done["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|task| task["type"] == "markdownize" && task["status"] == "done"),
-        "soft-stop online task must run to done: {done}"
-    );
-}
-
-// F5: crossing `warn_at_percent` surfaces a non-blocking warning in the status and
+// Crossing 80% of the monthly cap surfaces a non-blocking warning in the status and
 // index result JSON, without pausing (spend is still under the cap).
 #[test]
-fn f5_warn_at_percent_surfaces_non_blocking_warning() {
+fn fixed_budget_warning_is_non_blocking() {
     let dir = scope();
     let fixed_now = "2026-07-15T00:00:00Z";
     // Device (user) cap 1.0, warn at 80%.
@@ -1802,7 +1737,7 @@ fn f5_warn_at_percent_surfaces_non_blocking_warning() {
     fs::create_dir_all(&cfg_dir).unwrap();
     fs::write(
         cfg_dir.join("config.toml"),
-        "[budget]\nmonthly_usd_cap = 1.0\nwarn_at_percent = 80\n",
+        "[budget]\nmonthly_usd_cap = 1.0\n",
     )
     .unwrap();
     // Seed 0.9 spent this month → 90% of cap (>= 80%, but < 100% so not over cap).
@@ -1833,7 +1768,6 @@ fn f5_warn_at_percent_surfaces_non_blocking_warning() {
             .unwrap()
             .contains("device budget")
     );
-    assert_eq!(status["budget"]["warn_at_percent"], 80);
     // Non-blocking: budget still remains (not over cap).
     assert!(
         status["budget"]["device_remaining_usd"].as_f64().unwrap() > 0.0,
@@ -1851,17 +1785,16 @@ fn f5_warn_at_percent_surfaces_non_blocking_warning() {
     );
 }
 
-// F5: with `hard_stop` unspecified (default true) and `warn_at_percent` unspecified
-// (default 80), the historical behavior holds — an over-cap online task is paused.
+// A new reservation above the folder cap is paused.
 #[test]
-fn f5_default_hard_stop_pauses_over_cap() {
+fn folder_cap_pauses_over_budget_task() {
     let dir = scope();
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     // R9-2: the over-cap online-task fixture is a PDF (text-native files enqueue no
     // online task, so there would be nothing to pause).
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hard stop body"])).unwrap();
-    // Folder cap 0, no hard_stop key → default hard_stop=true → pause at the cap.
+    // Any paid task exceeds a zero cap.
     fs::write(
         dir.path().join(".kio/config.toml"),
         "[budget]\nmonthly_usd_cap = 0\n",
@@ -1875,10 +1808,8 @@ fn f5_default_hard_stop_pauses_over_cap() {
                 && task["status"] == "paused"
                 && task["fallback_reason"] == "budget_exceeded"
         }),
-        "default hard_stop must pause the over-cap online task: {status}"
+        "the cap must pause the over-cap online task: {status}"
     );
-    assert_eq!(status["budget"]["hard_stop"], true);
-    assert_eq!(status["budget"]["warn_at_percent"], 80);
 }
 
 #[test]
@@ -3967,7 +3898,7 @@ fn f5_final_index_warning_includes_paid_child_work_from_this_invocation() {
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(
         config_dir.join("config.toml"),
-        "[budget]\nmonthly_usd_cap = 0.02\nwarn_at_percent = 80\n",
+        "[budget]\nmonthly_usd_cap = 0.02\n",
     )
     .unwrap();
     let ledger_path = data.join("kio/cost-ledger.sqlite");

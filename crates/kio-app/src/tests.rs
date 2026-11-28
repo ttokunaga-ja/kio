@@ -207,7 +207,6 @@ fn index_reconciles_more_than_legacy_child_cap_and_deep_pages_in_one_run() {
             online: false,
             offline: true,
             realtime: false,
-            batch: false,
         }),
     )
     .unwrap();
@@ -312,7 +311,6 @@ fn retry_reset_confirmation_and_lane_contract_is_enforced_for_direct_callers() {
             online,
             offline: false,
             realtime: false,
-            batch: false,
         })),
     };
 
@@ -330,7 +328,6 @@ fn retry_reset_confirmation_and_lane_contract_is_enforced_for_direct_callers() {
             online: false,
             offline: false,
             realtime,
-            batch: false,
         })),
     };
     assert!(
@@ -1015,14 +1012,12 @@ use std::os::unix::fs::symlink;
 use kio_adapter::catalog::deterministic_embedding_vector;
 use kio_index::ChunkRow;
 
-use crate::embedding::admission::LaneOverride;
 use crate::embedding::admission::effective_invocation_lane;
 use crate::embedding::admission::embedding_text_reservation;
 use crate::embedding::admission::embedding_usd_per_token;
 use crate::embedding::admission::lane_rate;
 use crate::embedding::admission::query_embedding_send_lane;
 use crate::embedding::admission::realtime_lane_requested;
-use crate::embedding::admission::resolve_invocation_lane;
 use crate::index::chunk_ledger::ChunkPublicationEvent;
 use crate::index::chunk_ledger::StoredChunk;
 use crate::index::chunk_ledger::append_chunk_publication_events;
@@ -2424,7 +2419,6 @@ fn r23_cand_001_duplicate_hold_cannot_override_terminal_failure() {
         &store,
         vec![chunk.clone()],
         &profile,
-        false,
         &kio_core::control::ControlHandle::default(),
     )
     .unwrap();
@@ -3218,18 +3212,6 @@ fn pc8_numeric_equivalent_form_is_bidirectional_and_bounded() {
     assert_eq!(numeric_equivalent_form("3,6000"), None);
 }
 
-#[test]
-fn lane_override_rejects_asking_for_both_lanes() {
-    assert!(
-        resolve_invocation_lane(
-            LaneOverride::new(true, true),
-            None,
-            &kio_core::control::ControlHandle::default()
-        )
-        .is_err()
-    );
-}
-
 fn lane_test_row(kind: kio_pipeline::ledger::RequestKind) -> kio_pipeline::ledger::BatchRequestRow {
     kio_pipeline::ledger::BatchRequestRow {
         key: kio_pipeline::ledger::model::TaskKey {
@@ -3945,8 +3927,6 @@ fn serial_task_charges_reread_and_enforce_the_cap() {
         device_monthly_usd_cap: 1.0,
         folder_monthly_usd_cap: None,
         device_per_adapter: BTreeMap::new(),
-        hard_stop: true,
-        warn_at_percent: 80,
     };
     let cap_config = budget_cap_config(&caps, "scope", "embedding");
 
@@ -3965,7 +3945,6 @@ fn serial_task_charges_reread_and_enforce_the_cap() {
         &first_key,
         0.6,
         &cap_config,
-        false,
         RequestKind::Sync,
     )
     .unwrap();
@@ -3988,7 +3967,6 @@ fn serial_task_charges_reread_and_enforce_the_cap() {
         &second_key,
         0.6,
         &cap_config,
-        false,
         RequestKind::Sync,
     )
     .unwrap();
@@ -4014,30 +3992,9 @@ fn serial_task_charges_reread_and_enforce_the_cap() {
     );
     assert_eq!(
         String::from_utf8(diagnostic.bytes()).unwrap(),
-        "kio: Budget paused by the device monthly cap. The reservation needs USD 0.6. After raising the cap, run `kio batch resume --recheck-budget --online --batch` in this scope.
+        "kio: Budget paused by the device monthly cap. The reservation needs USD 0.6. After raising the cap, run `kio batch resume` in this scope.
 "
     );
-
-    // `override_budget` bypasses the same denial (docs/04 §5.4 `kio batch resume
-    // --override-budget`).
-    let overridden = reserve_or_reuse_task_charge(
-        &crate::invocation::Invocation {
-            context: &crate::context::test_support::context(std::path::Path::new(".")),
-            settings: &std::sync::Arc::new(
-                kio_adapter::tool_lock::AdapterRuntimeSettings::default(),
-            ),
-            control: ledger.control(),
-            locks: &kio_core::scope::LockSession::default(),
-        },
-        &ledger,
-        &second_key,
-        0.6,
-        &cap_config,
-        true,
-        RequestKind::Sync,
-    )
-    .unwrap();
-    assert!(matches!(overridden, TaskChargeOutcome::Reserved { .. }));
 }
 
 #[test]
@@ -5311,7 +5268,6 @@ fn resource_limit_watch_and_preview_keep_hold_until_explicit_index() {
         online: false,
         offline: true,
         realtime: false,
-        batch: false,
     };
     crate::execute(&context, CommandRequest::Index(args.clone())).unwrap();
     let held: kio_pipeline::task::TaskDescriptor = serde_json::from_value(serde_json::json!({
