@@ -113,8 +113,6 @@
       "type": "object",
       "properties": {
         "monthly_usd_cap": { "type": "number", "minimum": 0 },
-        "warn_at_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "hard_stop": { "type": "boolean" },
         "per_adapter": {
           "type": "object",
           "additionalProperties": { "type": "number", "minimum": 0 }
@@ -208,10 +206,6 @@
     "adapter": {
       "type": "object",
       "properties": {
-        "lane": {
-          "type": "string",
-          "enum": ["batch", "realtime"]
-        },
         "policy": {
           "type": "object",
           "properties": {

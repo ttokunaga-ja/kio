@@ -51,13 +51,9 @@ fn batch_resume_retry_projection_preserves_counts_flags_and_owned_codes() {
             retry.clone(),
         );
         retry["status"] = json!("resumed");
-        retry["recheck_budget"] = json!(true);
-        retry["override_budget"] = json!(false);
         assert_projection(
             BatchResponse::Resume(BatchResumeResponse {
                 status: "resumed".into(),
-                recheck_budget: true,
-                override_budget: false,
                 mistral_failures: Default::default(),
                 counts: counts(),
                 error_code: error_code.map(str::to_owned),

@@ -2668,7 +2668,6 @@ mod tests {
                 },
                 request_kind: RequestKind::Batch,
                 timeout_seconds: None,
-                bypass_cap_denial: false,
                 binding: &binding,
             },
         )

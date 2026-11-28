@@ -3139,7 +3139,6 @@ fn pb62_batch_and_single_are_clap_exactly_one() {
             "evidence",
             "verify",
             pointer.to_string().as_str(),
-            "--batch",
             path.to_str().unwrap(),
             "--json",
         ],

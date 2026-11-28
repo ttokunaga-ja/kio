@@ -1158,11 +1158,6 @@ unicode_version = "17.0.0"  # slug 正規化の UCD 版 (§5.3 — 省略不可�
 enabled = true
 threshold = 0.30
 max_consecutive = 5
-[adapter]                  # online 送信レーン。価格解決は 07 §4
-lane = "batch"             # "batch" (既定・半額) | "realtime" (即時・単価 2 倍)
-                           # OCR と embedding の**両方**に同時に効く — 片方だけ別レーンにはできない。
-                           # 解決順は network opt-in と同形: CLI (--realtime/--batch) > 本キー
-                           # (scope) > user config の同キー > 既定 (batch)。
 [budget]                   # folder cap (任意の追加制限)。device cap との判定は 04-pipeline.md §5.4
 monthly_usd_cap = 10.0
 [gc]

@@ -85,7 +85,6 @@ pub struct EmbeddingReserveRequest<'a> {
     pub caps: &'a super::ops::BudgetCapConfig,
     pub request_kind: super::RequestKind,
     pub timeout_seconds: Option<i64>,
-    pub bypass_cap_denial: bool,
     pub binding: &'a EmbeddingJobBinding,
 }
 
@@ -343,7 +342,6 @@ pub fn reserve_embedding_job(
         caps,
         request_kind,
         timeout_seconds,
-        bypass_cap_denial,
         binding,
     } = *request;
     validate_binding(key, binding)?;
@@ -380,17 +378,7 @@ pub fn reserve_embedding_job(
             timeout_seconds,
         )?;
         if let super::ops::CapCheckResult::Denied(layer) = cap {
-            if !bypass_cap_denial {
-                return Ok(EmbeddingReservationOutcome::BudgetExceeded(layer));
-            }
-            super::ops_sql::phase1_intent(
-                tx.connection(),
-                tx.control(),
-                key,
-                request_kind,
-                candidate_usd,
-                timeout_seconds,
-            )?;
+            return Ok(EmbeddingReservationOutcome::BudgetExceeded(layer));
         }
         let row = super::ops_sql::get_batch_request(tx.connection(), key)?
             .ok_or_else(|| invalid("new embedding reservation missing"))?;
@@ -1107,7 +1095,6 @@ mod tests {
                     },
                     request_kind: RequestKind::Sync,
                     timeout_seconds: Some(300),
-                    bypass_cap_denial: false,
                     binding: &binding,
                 },
             )
@@ -1183,7 +1170,6 @@ mod tests {
             caps: &caps,
             request_kind: RequestKind::Batch,
             timeout_seconds: Some(300),
-            bypass_cap_denial: false,
             binding: &binding,
         };
         let EmbeddingReservationOutcome::Reserved(original) =
@@ -1302,7 +1288,6 @@ mod tests {
                 },
                 request_kind: RequestKind::Sync,
                 timeout_seconds: Some(300),
-                bypass_cap_denial: false,
                 binding: &binding,
             },
         )

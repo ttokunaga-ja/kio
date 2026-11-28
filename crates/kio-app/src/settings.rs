@@ -391,16 +391,10 @@ pub(crate) fn validate_user_config_for_command(
     validate_device_config_path(&user_config_toml_path(control), usage)
 }
 
-/// Called only when CLI/scope precedence selects the device lane.
-pub(crate) fn validate_user_adapter_lane(control: &ControlHandle) -> Result<()> {
-    validate_device_config_path(&user_config_toml_path(control), DeviceConfigUse::Lane)
-}
-
 #[derive(Clone, Copy)]
 enum DeviceConfigUse<'a> {
     Search,
     Budget,
-    Lane,
     Input,
     Bbox,
     Incremental {
@@ -457,40 +451,36 @@ fn validate_device_config_path(path: &Path, usage: DeviceConfigUse<'_>) -> Resul
             _ => {}
         }
     }
-    if let Some(adapter) = value.get_mut("adapter").and_then(Value::as_object_mut) {
-        if !matches!(usage, DeviceConfigUse::Lane) {
-            adapter.remove("lane");
-        }
-        if matches!(usage, DeviceConfigUse::Lane) {
-            adapter.remove("policy");
-        } else if let Some(policy) = adapter.get_mut("policy").and_then(Value::as_object_mut) {
-            // Remove only known, unconsumed keys. Unknown keys in a selected
-            // policy container remain visible to the closed schema.
-            for key in [
-                "allowed_scope",
-                "max_input_bytes",
-                "timeout_seconds",
-                "redact_logs",
-                "store_request_body",
-                "store_response_body",
-                "require_command_confirmation",
-                "offline_api",
-                "online_api",
-                "deterministic_library",
-            ] {
-                let selected = match usage {
-                    DeviceConfigUse::Search => key == "redact_logs",
-                    DeviceConfigUse::Input => key == "max_input_bytes",
-                    DeviceConfigUse::Transport(mode) => {
-                        (!matches!(key, "offline_api" | "online_api" | "deterministic_library")
-                            && key != "max_input_bytes")
-                            || key == mode
-                    }
-                    _ => false,
-                };
-                if !selected {
-                    policy.remove(key);
+    if let Some(policy) = value
+        .pointer_mut("/adapter/policy")
+        .and_then(Value::as_object_mut)
+    {
+        // Remove only known, unconsumed keys. Unknown keys in a selected
+        // policy container remain visible to the closed schema.
+        for key in [
+            "allowed_scope",
+            "max_input_bytes",
+            "timeout_seconds",
+            "redact_logs",
+            "store_request_body",
+            "store_response_body",
+            "require_command_confirmation",
+            "offline_api",
+            "online_api",
+            "deterministic_library",
+        ] {
+            let selected = match usage {
+                DeviceConfigUse::Search => key == "redact_logs",
+                DeviceConfigUse::Input => key == "max_input_bytes",
+                DeviceConfigUse::Transport(mode) => {
+                    (!matches!(key, "offline_api" | "online_api" | "deterministic_library")
+                        && key != "max_input_bytes")
+                        || key == mode
                 }
+                _ => false,
+            };
+            if !selected {
+                policy.remove(key);
             }
         }
     }

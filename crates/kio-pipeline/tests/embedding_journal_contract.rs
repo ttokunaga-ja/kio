@@ -51,7 +51,6 @@ fn reserve(db: &LedgerDb) -> EmbeddingJob {
             },
             request_kind: RequestKind::Sync,
             timeout_seconds: Some(300),
-            bypass_cap_denial: false,
             binding: &binding(),
         },
     )
@@ -170,7 +169,6 @@ fn o1_private_journal_rejects_duplicate_or_cross_profile_members_before_reservat
                 caps: &caps,
                 request_kind: RequestKind::Sync,
                 timeout_seconds: Some(300),
-                bypass_cap_denial: false,
                 binding: &bad
             }
         )
@@ -187,7 +185,6 @@ fn o1_private_journal_rejects_duplicate_or_cross_profile_members_before_reservat
                 caps: &caps,
                 request_kind: RequestKind::Sync,
                 timeout_seconds: Some(300),
-                bypass_cap_denial: false,
                 binding: &binding()
             }
         )
@@ -217,7 +214,6 @@ fn o1_existing_known_job_preserves_original_binding_against_new_tasks() {
             },
             request_kind: RequestKind::Sync,
             timeout_seconds: Some(300),
-            bypass_cap_denial: false,
             binding: &changed,
         },
     )

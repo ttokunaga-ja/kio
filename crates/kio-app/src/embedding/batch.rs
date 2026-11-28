@@ -492,7 +492,6 @@ pub(crate) fn submit_embedding_batch_jobs(
     embeddable: &[EmbeddableChunk],
     scope_id: &str,
     budget_caps: &BudgetCaps,
-    override_budget: bool,
     current_policy: &CurrentPolicyEvaluator,
     projection: &EmbeddingProjection<'_>,
     transitions: &mut BTreeMap<String, EmbeddingTransition>,
@@ -562,7 +561,6 @@ pub(crate) fn submit_embedding_batch_jobs(
     }
     let model_pin = kio_adapter::catalog::configured_gemini_model_pin(adapter_settings);
     let caps = budget_cap_config(budget_caps, scope_id, EMBEDDING_ADAPTER_KIND);
-    let bypass_cap_denial = override_budget || !budget_caps.hard_stop;
     for job_groups in plan.to_send.chunks(EMBEDDING_BATCH_JOB_MAX_MEMBERS) {
         let member_identities = job_groups
             .iter()
@@ -685,7 +683,6 @@ pub(crate) fn submit_embedding_batch_jobs(
                 caps: &caps,
                 request_kind: RequestKind::Batch,
                 timeout_seconds: None,
-                bypass_cap_denial,
                 binding: &binding,
             },
         )
@@ -1299,7 +1296,6 @@ pub(crate) fn submit_image_embedding_job(
     plan: &crate::embedding::input::ImageEmbeddingPlan,
     prepared: crate::embedding::image_input::PreparedEmbeddingImage,
     requires_secret: bool,
-    override_budget: bool,
 ) -> Result<ImageBatchDispatch> {
     use kio_pipeline::task::{EmbeddingTaskTarget, HoldReason, TaskStatus};
     let EmbeddingTaskTarget::Image {
@@ -1424,7 +1420,6 @@ pub(crate) fn submit_image_embedding_job(
             caps: &caps,
             request_kind: RequestKind::Batch,
             timeout_seconds: None,
-            bypass_cap_denial: override_budget || !budget.hard_stop,
             binding: &binding,
         },
     )

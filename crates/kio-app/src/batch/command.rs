@@ -4,10 +4,9 @@ use crate::commands::BatchArgs;
 use crate::commands::BatchCommand;
 use crate::egress::SECRETS_TIER_B_HOLD;
 use crate::egress::secrets_send_approved;
-use crate::embedding::admission::LaneOverride;
 use crate::embedding::admission::declared_embedding_profile;
 use crate::embedding::admission::embedding_execution;
-use crate::embedding::admission::resolve_invocation_lane;
+use crate::embedding::admission::set_invocation_lane;
 use crate::embedding::batch::poll_batch_embedding_jobs;
 use crate::embedding::plan::bind_embedding_work;
 use crate::embedding::plan::embedding_task_output_ref;
@@ -81,6 +80,7 @@ use kio_pipeline::ledger::snapshot::LedgerSnapshotError;
 use kio_pipeline::markdownize::NormalizedInstanceManifest;
 use kio_pipeline::markdownize::UnitStatus;
 use kio_pipeline::markdownize::load_validated_normalized_instance_with_control;
+use kio_pipeline::task::HoldReason;
 use kio_pipeline::task::RESULT_UNKNOWN_REASON;
 use kio_pipeline::task::TaskDescriptor;
 use kio_pipeline::task::TaskOutputRef;
@@ -108,12 +108,12 @@ pub(crate) fn report_budget_pause(
         CapLayer::PerAdapter => format!("device monthly cap for adapter {adapter_kind}"),
     };
     let lane = if crate::embedding::admission::realtime_lane_requested() {
-        "--realtime"
+        " --realtime"
     } else {
-        "--batch"
+        ""
     };
     ctx.interaction.diagnostic(&format!(
-        "kio: Budget paused by the {cap}. The reservation needs USD {candidate_usd}. After raising the cap, run `kio batch resume --recheck-budget {lane}` in this scope."
+        "kio: Budget paused by the {cap}. The reservation needs USD {candidate_usd}. After raising the cap, run `kio batch resume{lane}` in this scope."
     ));
 }
 
@@ -123,17 +123,13 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
     validate_batch_args(&args)?;
     // Same lane contract as `run_index`: resume/retry drive real online sends,
     // so the invocation lane has to be resolved before any of them is planned.
-    let lane_override = match &args.command {
-        Some(BatchCommand::Resume(resume)) => LaneOverride::new(resume.realtime, resume.batch),
-        Some(BatchCommand::Retry(retry)) => LaneOverride::new(retry.realtime, retry.batch),
-        Some(BatchCommand::Abandon(_)) | None => LaneOverride::default(),
+    let realtime = match &args.command {
+        Some(BatchCommand::Resume(resume)) => resume.realtime,
+        Some(BatchCommand::Retry(retry)) => retry.realtime,
+        Some(BatchCommand::Abandon(_)) | None => false,
     };
     let repo = ctx.open_recovery_repository()?;
-    resolve_invocation_lane(
-        lane_override,
-        Some(&repo.kio_dir().join("config.toml")),
-        ctx.control,
-    )?;
+    set_invocation_lane(realtime);
     // O3: `batch resume` / `batch retry` read-modify-write `tasks.jsonl` and drive
     // online sends, so hold the folder store lock end-to-end — the same guard M1
     // wired onto index/repair/reindex. Without it two concurrent `batch resume`
@@ -182,6 +178,9 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
         require_repo_tool_lock(&repo)?;
     }
 
+    let has_budget_hold = tasks.iter().any(|task| {
+        task.status == TaskStatus::Paused && task.hold_reason == Some(HoldReason::Budget)
+    });
     // Incidental recovery must not acquire billing authority for free work.
     // Unknown observations retain paid state for explicit selected recovery.
     let has_paid_stamp = tasks.iter().any(|task| task.reservation_id.is_some());
@@ -239,12 +238,8 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
         );
     match args.command {
         Some(BatchCommand::Resume(resume)) => {
-            // A recheck is an operator-requested state transition based on the
-            // *current* cap. Validate that policy before unpausing anything: a
-            // malformed replacement config must leave persisted budget holds
-            // intact rather than turning them into Pending work which a later
-            // invocation could send under an unknown policy.
-            if resume.recheck_budget {
+            // Existing Batch results are collected before checking the policy for new reservations.
+            if has_budget_hold && !resume.offline {
                 read_budget_policy(
                     user_config_toml_path(ctx.control),
                     repo.kio_dir().join("config.toml"),
@@ -264,16 +259,10 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
                         return false;
                     }
                     let held_secret = task.fallback_reason.as_deref() == Some(SECRETS_TIER_B_HOLD);
-                    // QA2 (docs/04-pipeline.md §5.2): this generic
-                    // flip already covers an auth hold (`hold_reason=auth`) — any
-                    // non-budget, non-secret Paused task, auth included — so
-                    // `batch resume` is the release for auth_error too, not just
-                    // budget/tier_b.
+                    // Resume also releases authentication holds after credentials are repaired.
                     if task.status == TaskStatus::Paused
-                        && task.hold_reason != Some(kio_pipeline::task::HoldReason::ResourceLimit)
-                        && (resume.override_budget
-                            || resume.recheck_budget
-                            || task.fallback_reason.as_deref() != Some("budget_exceeded"))
+                        && task.hold_reason != Some(HoldReason::ResourceLimit)
+                        && (!resume.offline || task.hold_reason != Some(HoldReason::Budget))
                         && (!held_secret
                             || (secrets_approved
                                 && targets_standard_online_markdownize(
@@ -300,7 +289,6 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
                 },
                 &repo,
                 &store,
-                resume.override_budget,
                 true,
                 resume.offline,
             )?;
@@ -317,8 +305,6 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
             Ok(CommandResponse {
                 body: ResponseBody::Batch(BatchResponse::Resume(BatchResumeResponse {
                     status: "resumed".to_owned(),
-                    recheck_budget: resume.recheck_budget,
-                    override_budget: resume.override_budget,
                     counts: BatchCounts {
                         tasks_updated: changed,
                         tasks_executed: outcome.executed,
@@ -408,10 +394,7 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
                     }
                 })
                 .map_err(pipeline_to_kio)?;
-            // `batch retry` never overrides the budget cap (retry re-schedules,
-            // it does not bypass caps — `batch resume --override-budget` does), and never
-            // revives an auth_error task (CT2-TASK-005: `max_attempts=0` is this command's
-            // contract; `batch resume` is where repaired credentials take effect).
+            // Repaired credentials take effect through resume (CT2-TASK-005).
             let mut outcome = execute_pending_tasks(
                 Invocation {
                     settings: adapter_settings,
@@ -421,7 +404,6 @@ pub(crate) fn run_batch(ctx: &Invocation<'_>, args: BatchArgs) -> Result<Command
                 },
                 &repo,
                 &store,
-                false,
                 false,
                 retry_args.offline,
             )?;
@@ -516,9 +498,9 @@ pub(crate) fn validate_batch_args(args: &BatchArgs) -> Result<()> {
             "--reset-violations and --resend-unknown require --yes",
         ));
     }
-    if ledger_mutation && (retry.offline || retry.realtime || retry.batch) {
+    if ledger_mutation && (retry.offline || retry.realtime) {
         return Err(KioError::invalid_usage(
-            "--reset-violations and --resend-unknown cannot be combined with --offline, --realtime, or --batch",
+            "--reset-violations and --resend-unknown cannot be combined with --offline or --realtime",
         ));
     }
     Ok(())
@@ -1718,7 +1700,7 @@ pub(crate) fn reenqueue_resource_limited_tasks(
 ) -> Result<usize> {
     let mut plans = BTreeMap::new();
     for task in store.all().map_err(pipeline_to_kio)? {
-        if task.hold_reason != Some(kio_pipeline::task::HoldReason::ResourceLimit) {
+        if task.hold_reason != Some(HoldReason::ResourceLimit) {
             continue;
         }
         // Validate identity before interpreting any failure as a resource hold.
@@ -1825,7 +1807,7 @@ pub(crate) fn reenqueue_resource_limited_tasks(
             if let Some((status, limit)) = remaining_hold {
                 task.status = *status;
                 task.resource_limit = Some(limit.clone());
-                task.hold_reason = Some(kio_pipeline::task::HoldReason::ResourceLimit);
+                task.hold_reason = Some(HoldReason::ResourceLimit);
                 task.fallback_reason = Some("resource_limit".to_owned());
                 task.next_retry_at = None;
             } else if !task.resume_after_resource_change(|_| true) {

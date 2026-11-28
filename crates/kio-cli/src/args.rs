@@ -261,10 +261,8 @@ pub(crate) struct IndexArgs {
     pub(crate) yes: bool,
     #[arg(long)]
     pub(crate) offline: bool,
-    #[arg(long, conflicts_with = "batch")]
-    pub(crate) realtime: bool,
     #[arg(long)]
-    pub(crate) batch: bool,
+    pub(crate) realtime: bool,
 }
 #[derive(Debug, Args)]
 pub(crate) struct BatchArgs {
@@ -279,16 +277,10 @@ pub(crate) enum BatchCommand {
 }
 #[derive(Debug, Args)]
 pub(crate) struct ResumeArgs {
-    #[arg(long, conflicts_with = "override_budget")]
-    pub(crate) recheck_budget: bool,
-    #[arg(long)]
-    pub(crate) override_budget: bool,
     #[arg(long)]
     pub(crate) offline: bool,
-    #[arg(long, conflicts_with = "batch")]
-    pub(crate) realtime: bool,
     #[arg(long)]
-    pub(crate) batch: bool,
+    pub(crate) realtime: bool,
 }
 #[derive(Debug, Args)]
 pub(crate) struct RetryArgs {
@@ -316,10 +308,8 @@ pub(crate) struct RetryArgs {
     pub(crate) yes: bool,
     #[arg(long, conflicts_with_all = ["reset_violations", "resend_unknown"])]
     pub(crate) offline: bool,
-    #[arg(long, conflicts_with_all = ["batch", "reset_violations", "resend_unknown"])]
-    pub(crate) realtime: bool,
     #[arg(long, conflicts_with_all = ["reset_violations", "resend_unknown"])]
-    pub(crate) batch: bool,
+    pub(crate) realtime: bool,
 }
 #[derive(Debug, Args)]
 pub(crate) struct AbandonArgs {
@@ -533,10 +523,8 @@ pub(crate) struct RepairRebuildDbArgs {
     pub(crate) resource_tier: app::ResourceTier,
     #[arg(long)]
     pub(crate) offline: bool,
-    #[arg(long, conflicts_with = "batch")]
-    pub(crate) realtime: bool,
     #[arg(long)]
-    pub(crate) batch: bool,
+    pub(crate) realtime: bool,
 }
 #[derive(Debug, Args)]
 pub(crate) struct RepairVerifyObjectsArgs {
@@ -562,10 +550,8 @@ pub(crate) struct ReindexArgs {
     pub(crate) yes: bool,
     #[arg(long)]
     pub(crate) offline: bool,
-    #[arg(long, conflicts_with = "batch")]
-    pub(crate) realtime: bool,
     #[arg(long)]
-    pub(crate) batch: bool,
+    pub(crate) realtime: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum SearchModeArg {
@@ -669,19 +655,19 @@ plain_from!(TagArgs => TagArgs { name, commit, delete });
 plain_from!(ExportArgs => ExportArgs { source, to, force, yes });
 plain_from!(RestoreArgs => RestoreArgs { source, paths, delete_missing, expected_head, preview, message });
 plain_from!(GcArgs => GcArgs { dry_run, yes, prune_unreachable });
-plain_from!(IndexArgs => IndexArgs { resource_tier, max_file_bytes, max_total_bytes, preview, yes, offline, realtime, batch });
-plain_from!(ResumeArgs => ResumeArgs { recheck_budget, override_budget, offline, realtime, batch });
-plain_from!(RetryArgs => RetryArgs { reset_violations, resend_unknown, yes, offline, realtime, batch });
+plain_from!(IndexArgs => IndexArgs { resource_tier, max_file_bytes, max_total_bytes, preview, yes, offline, realtime });
+plain_from!(ResumeArgs => ResumeArgs { offline, realtime });
+plain_from!(RetryArgs => RetryArgs { reset_violations, resend_unknown, yes, offline, realtime });
 plain_from!(AbandonArgs => AbandonArgs { selector, yes });
 plain_from!(ReconcileArgs => ReconcileArgs {});
 plain_from!(PointerArgs => PointerArgs { pointer });
 plain_from!(EvidenceVerifyArgs => EvidenceVerifyArgs { pointer, batch, strict });
 plain_from!(EvidenceRetargetArgs => EvidenceRetargetArgs { pointer, at });
-plain_from!(RepairRebuildDbArgs => RepairRebuildDbArgs { resource_tier, offline, realtime, batch });
+plain_from!(RepairRebuildDbArgs => RepairRebuildDbArgs { resource_tier, offline, realtime });
 plain_from!(RepairVerifyObjectsArgs => RepairVerifyObjectsArgs { prune_orphans, yes });
 plain_from!(RepairRegistryPruneArgs => RepairRegistryPruneArgs { yes });
 plain_from!(RepairCancelChildInitializationArgs => RepairCancelChildInitializationArgs { path, preview, yes, operation });
-plain_from!(ReindexArgs => ReindexArgs { resource_tier, regenerate, at, yes, offline, realtime, batch });
+plain_from!(ReindexArgs => ReindexArgs { resource_tier, regenerate, at, yes, offline, realtime });
 plain_from!(PurgeArgs => PurgeArgs { path, raw_hash, reason, erase_tombstone, yes });
 
 impl From<SnapshotAction> for app::SnapshotAction {
@@ -1024,6 +1010,22 @@ mod tests {
     }
 
     #[test]
+    fn parser_accepts_batch_default_and_realtime_lane() {
+        for command in [
+            &["index"][..],
+            &["reindex", "--regenerate"],
+            &["repair", "rebuild-db"],
+            &["batch", "resume"],
+            &["batch", "retry"],
+        ] {
+            let args = ["kio"].into_iter().chain(command.iter().copied());
+            assert!(Cli::try_parse_from(args.clone()).is_ok());
+            assert!(Cli::try_parse_from(args.clone().chain(["--realtime"])).is_ok());
+            assert!(Cli::try_parse_from(args.chain(["--batch"])).is_err());
+        }
+    }
+
+    #[test]
     fn parser_preserves_reindex_repair_batch_and_gc_contracts() {
         assert!(matches!(
             Cli::try_parse_from(["kio", "reindex", "--regenerate"])
@@ -1056,16 +1058,9 @@ mod tests {
                 && args.expected_head.as_deref() == Some("abc")
                 && args.preview
         ));
-        assert!(
-            Cli::try_parse_from([
-                "kio",
-                "batch",
-                "resume",
-                "--recheck-budget",
-                "--override-budget",
-            ])
-            .is_err()
-        );
+        for flag in ["--recheck-budget", "--override-budget"] {
+            assert!(Cli::try_parse_from(["kio", "batch", "resume", flag]).is_err());
+        }
         assert!(Cli::try_parse_from(["kio", "batch", "retry", "--yes"]).is_err());
         for action in ["--reset-violations", "--resend-unknown"] {
             assert!(Cli::try_parse_from(["kio", "batch", "retry", action, "token"]).is_err());
@@ -1093,7 +1088,8 @@ mod tests {
                 "retry",
                 "--reset-violations",
                 "token",
-                "--online",
+                "--realtime",
+                "--yes",
             ])
             .is_err()
         );

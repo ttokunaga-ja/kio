@@ -426,9 +426,7 @@ pub(crate) fn phase1_intent(
     // QA14 (10-operations.md §7.5.2): `phase1_intent` is the SOLE INSERT into
     // `batch_requests` (every other write is a CAS UPDATE/DELETE against an
     // already-existing row), so gating here — rather than at each of its
-    // several callers (`check_then_reserve`'s two branches, `device_claim`,
-    // and the direct `bypass_cap_denial` call in
-    // `reserve_or_reuse_task_charge`) — covers every path that could start a
+    // callers — covers every path that could start a
     // brand-new online submission. An already-open row (the "Reused" path in
     // `reserve_or_reuse_task_charge`, which never reaches this function at
     // all) stays allowed — resending an EXISTING intent is not a 新規投入.

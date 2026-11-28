@@ -30,18 +30,13 @@ fn index() -> CommandRequest {
 
         offline: true,
         realtime: false,
-        batch: false,
     })
 }
 fn resume() -> CommandRequest {
     CommandRequest::Batch(BatchArgs {
         command: Some(BatchCommand::Resume(ResumeArgs {
-            recheck_budget: false,
-            override_budget: false,
-
             offline: false,
             realtime: true,
-            batch: false,
         })),
     })
 }

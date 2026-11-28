@@ -292,14 +292,11 @@ pub(crate) fn execute_pending_tasks(
     invocation: Invocation<'_>,
     repo: &Repository,
     store: &TaskStore,
-    override_budget: bool,
     // R22-6(a): `batch resume` means "carry on with the work", so it may revive a task the
     // operator has since unblocked by fixing credentials. `batch retry` may NOT — CT2-TASK-005
     // (docs/04 §5.6, `auth_error: max_attempts=0`) makes non-retryability of an auth failure a
     // contract of that command specifically.
     allow_auth_revive: bool,
-    // QA30 (docs/06-cli-spec.md §1,
-    // 07-adapter-spec.md §3 L220-222): `kio batch resume`/`kio batch retry`'s
     offline: bool,
 ) -> Result<ExecOutcome> {
     let ctx = &invocation;
@@ -335,7 +332,6 @@ pub(crate) fn execute_pending_tasks(
                     ctx,
                     repo,
                     store,
-                    override_budget,
                     allow_auth_revive,
                 )?);
             }
@@ -346,30 +342,24 @@ pub(crate) fn execute_pending_tasks(
     if promoted {
         finish_pending_online_promotion(ctx, repo)?;
     }
-    // Embedding tasks are executed by the same enrichment pass `kio index` uses;
-    // without this, rate-limited Pending embedding tasks could never be completed
-    // by `batch resume` / `batch retry`. `override_budget` reaches the budget
-    // judgement (L2) and the embedding opt-in is the embedding adapter's own (L4).
+    // Resume and retry use the same embedding enrichment pass as index.
     let embedding_online = embedding_online_allowed(adapter_settings, repo, offline)?;
     outcome.add(run_embedding_enrichment(
         ctx,
         repo,
         embedding_online,
-        override_budget,
         allow_auth_revive,
         None,
     )?);
     Ok(outcome)
 }
 
-/// Execute Pending online markdownize tasks, honoring `override_budget` (L2 i).
-/// R9-7: returns success + failure counts so `batch` JSON can report driven
+/// Execute pending online Markdownize tasks and report driven
 /// attempts, not only successes.
 fn execute_pending_markdownize_tasks(
     ctx: &Invocation<'_>,
     repo: &Repository,
     store: &TaskStore,
-    override_budget: bool,
     allow_auth_revive: bool,
 ) -> Result<ExecOutcome> {
     let adapter_settings = ctx.settings;
@@ -655,9 +645,6 @@ fn execute_pending_markdownize_tasks(
             task.bbox_annotation_enabled.unwrap_or(false),
         );
         let caps = budget_cap_config(&budget_caps, &scope_id, markdownize_adapter_kind);
-        // F5: `hard_stop = false` (soft-stop) bypasses a cap denial exactly like
-        // `--override-budget` does — see `reserve_or_reuse_task_charge`'s doc.
-        let bypass_cap_denial = override_budget || !budget_caps.hard_stop;
         // Lane selection (04 §5.8 / 07 §5.5): decided BEFORE the reservation so
         // phase 1 records the matching `request_kind` ('batch' rows are what the
         // §5.8 recovery/poll machinery keys on).
@@ -724,15 +711,8 @@ fn execute_pending_markdownize_tasks(
             RequestKind::Sync
         };
         let _dispatch = external_send::dispatch_lease(repo.control())?;
-        let charge = reserve_or_reuse_task_charge(
-            ctx,
-            &ledger,
-            &key,
-            candidate_usd,
-            &caps,
-            bypass_cap_denial,
-            request_kind,
-        )?;
+        let charge =
+            reserve_or_reuse_task_charge(ctx, &ledger, &key, candidate_usd, &caps, request_kind)?;
         let (intent_token, reserved_usd) = match charge {
             TaskChargeOutcome::BudgetExceeded(layer) => {
                 update_tasks_preserving_resource_holds(store, |candidate| {
@@ -1516,8 +1496,6 @@ pub(crate) fn budget_status(
         folder_remaining_usd: folder_remaining,
         cap_kind,
         device_per_adapter: caps.device_per_adapter,
-        hard_stop: caps.hard_stop,
-        warn_at_percent: caps.warn_at_percent,
         warned: warning.is_some(),
         warning,
         ledger_status: reason
@@ -1727,13 +1705,7 @@ pub(crate) fn enqueue_online_placeholder_task(
 
     let estimated_usd =
         estimate_online_markdownize_cost(candidate.size_bytes, effective_bbox_policy);
-    // R10-7: an online markdownize task can only ever be DRIVEN by `batch`, whose
-    // gate is the persistent per-adapter opt-in (`persistent_network_allowed`). A
-    // one-shot `--online --yes` sets per-invocation `network_allowed = true` but
-    // leaves no persistent opt-in, so the task can never be sent — a silent dead-end.
-    // Report the honest state (`network_opt_in_required`) rather than a false
-    // `ready_for_online_adapter`. (Inline `--yes` sending, to match embedding, is
-    // deferred with the F6 promotion wiring.)
+    // A paid Markdownize task is ready when device policy admits it for batch execution.
     let markdownize_drivable =
         network_allowed && persistent_network_allowed(adapter_settings, repo)?;
     // N1a: a Tier B (candidate-secret) file without `--send-secrets` is held here
