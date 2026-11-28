@@ -182,7 +182,6 @@ pub struct IndexArgs {
     pub yes: bool,
     pub offline: bool,
     pub realtime: bool,
-    pub batch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -199,11 +198,8 @@ pub enum BatchCommand {
 
 #[derive(Debug, Clone)]
 pub struct ResumeArgs {
-    pub recheck_budget: bool,
-    pub override_budget: bool,
     pub offline: bool,
     pub realtime: bool,
-    pub batch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -214,7 +210,6 @@ pub struct RetryArgs {
     pub yes: bool,
     pub offline: bool,
     pub realtime: bool,
-    pub batch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -348,7 +343,6 @@ pub struct RepairRebuildDbArgs {
     pub resource_tier: ResourceTier,
     pub offline: bool,
     pub realtime: bool,
-    pub batch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -370,7 +364,6 @@ pub struct ReindexArgs {
     pub yes: bool,
     pub offline: bool,
     pub realtime: bool,
-    pub batch: bool,
 }
 
 /// Search mode requested by an application client.
@@ -395,7 +388,6 @@ pub struct SearchArgs {
     pub include_deleted: bool,
     pub since: Option<String>,
     pub limit: u64,
-    pub offset: Option<u64>,
     pub cursor: Option<String>,
     pub offline: bool,
 }

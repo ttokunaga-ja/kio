@@ -1395,7 +1395,7 @@ pub fn retry_policy(error_kind: RetryErrorKind) -> RetryPolicy {
             error_kind,
             retryable: false,
             max_attempts: Some(0),
-            backoff: "override_budget_required".to_owned(),
+            backoff: "resume_after_budget_change".to_owned(),
             error_code: "KIO-E-BATCH-BUDGET-001".to_owned(),
             paused: true,
         },

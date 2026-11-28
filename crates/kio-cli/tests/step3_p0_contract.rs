@@ -792,80 +792,6 @@ fn ct3_embed_007_vector_only_without_index_is_an_error() {
     assert_eq!(err["error_code"], "KIO-E-SEARCH-VEC-UNAVAIL-001");
 }
 
-// R11-7: the `[search]` config (default_mode / fail_behavior) was schema-valid and
-// documented but entirely unwired (the [search] version of R10-2 config drift). A
-// text-only scope (no embedding adapter → vector unavailable) exercises all three.
-fn write_search_config(dir: &TempDir, body: &str) {
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        format!("[search]\n{body}"),
-    )
-    .unwrap();
-}
-
-#[test]
-fn r11_7_default_mode_config_seeds_requested_mode() {
-    let dir = indexed_scope();
-    write_search_config(&dir, "default_mode = \"hybrid\"\n");
-    // PC49/PC50 (05 §1.8 L384-387): folder config.toml applies only for a
-    // single, non-`--descendants` `--scope` — a multi-scope search (the bare
-    // default used here previously) now uses the user (device) layer only.
-    // `--scope .` keeps this test's folder-config premise valid under the new
-    // rule.
-    // No CLI mode flag → the config default_mode is adopted as requested_mode
-    // (previously ignored: requested_mode was always the hardcoded "auto").
-    let search = json_success(&dir, &["search", "トークン TTL", "--scope", "."]);
-    assert_eq!(search["requested_mode"], "hybrid");
-    // An explicit flag still wins over the config default.
-    let text = json_success(
-        &dir,
-        &["search", "トークン TTL", "--mode", "text", "--scope", "."],
-    );
-    assert_eq!(text["requested_mode"], "text");
-}
-
-#[test]
-fn r11_7_fail_behavior_error_makes_hybrid_hard_error() {
-    let dir = indexed_scope();
-    write_search_config(&dir, "fail_behavior = \"error\"\n");
-    // PC49/PC50: `--scope .` (single scope) keeps folder config effective —
-    // see `r11_7_default_mode_config_seeds_requested_mode`.
-    // A missing EG2 model is a technical failure and must surface its typed
-    // error when fail_behavior is "error".
-    let err = json_failure(
-        &dir,
-        &["search", "トークン TTL", "--mode", "hybrid", "--scope", "."],
-        4,
-    );
-    assert_eq!(err["error_code"], "KIO-E-MODEL-NOT-READY-001");
-    assert_eq!(err["context"]["fallback_reason"], "model_missing");
-}
-
-#[test]
-fn r11_7_fail_behavior_warn_falls_back_with_warnings() {
-    let dir = indexed_scope();
-    write_search_config(&dir, "fail_behavior = \"warn\"\n");
-    // PC49/PC50: `--scope .` (single scope) keeps folder config effective —
-    // see `r11_7_default_mode_config_seeds_requested_mode`.
-    let search = json_success(
-        &dir,
-        &["search", "トークン TTL", "--mode", "hybrid", "--scope", "."],
-    );
-    assert_eq!(search["resolved_mode"], "text");
-    assert_eq!(search["fallback"], true);
-    // PC3 / §R note-1 ruling (2026-07-22): `warnings[]` array, replacing the
-    // pre-ruling singular `warning` field.
-    let warnings = search["warnings"]
-        .as_array()
-        .expect("warnings must be an array");
-    assert!(
-        warnings.iter().any(|w| w
-            .as_str()
-            .is_some_and(|w| w.contains("vector search unavailable"))),
-        "warn must surface a warnings[] entry: {search}"
-    );
-}
-
 #[test]
 fn ct3_evidence_001_search_results_include_pointer_and_uri() {
     let dir = indexed_scope();
@@ -1784,26 +1710,6 @@ fn ct4_rebuild_fails_closed_when_a_current_tag_targets_a_missing_commit() {
     );
 }
 
-#[test]
-fn ct3_cursor_006_offset_matches_cursor_page() {
-    let dir = indexed_scope();
-    let first = json_success(&dir, &["search", "認証仕様", "--limit", "1"]);
-    let cursor = first["paging"]["next_cursor"].as_str().unwrap();
-    let by_cursor = json_success(
-        &dir,
-        &["search", "認証仕様", "--cursor", cursor, "--limit", "1"],
-    );
-    let by_offset = json_success(
-        &dir,
-        &["search", "認証仕様", "--offset", "1", "--limit", "1"],
-    );
-    assert_eq!(by_cursor["results"], by_offset["results"]);
-}
-
-// Label fix: this is CT3-CURSOR-006 ("--offset は cursor の糖衣 ... 末尾を超え
-// たら next_cursor: null で終端"), not a second instance of CT3-CURSOR-001
-// (determinism of cursor recompute, already covered above). Renamed off the
-// ct3_cursor_001_* prefix to stop misclaiming CURSOR-001 coverage.
 #[test]
 fn ct3_cursor_006_end_of_stream_has_null_next_cursor() {
     let dir = indexed_scope();
@@ -2803,16 +2709,6 @@ fn ct3_multi_016_a_narrowed_search_is_ranked_among_the_scopes_it_searched() {
     let indexed = json_success_path(&nest, &data_home, &["index"]);
     assert_indexed_child_is_separate(&indexed, &nest, &data_home);
     json_success_path(&loud, &data_home, &["index"]);
-    // Multi-scope search resolves `[search]` from the DEVICE layer (05 §1.8
-    // step 5), so a small depth has to be set there, not in a folder config.
-    let user_config = data_home.join("config/kio");
-    fs::create_dir_all(&user_config).unwrap();
-    fs::write(
-        user_config.join("config.toml"),
-        "[search.rrf]\ncandidate_depth = 2\n",
-    )
-    .unwrap();
-
     let narrowed = json_success_path(
         &nest,
         &data_home,
@@ -3477,11 +3373,6 @@ fn ct3_multi_006_completion_order_does_not_change_results_or_cursor() {
     replace_scope_id(&b, "00000000000000000000000001");
     json_success_path(&a, &data_home, &["index"]);
     json_success_path(&b, &data_home, &["index"]);
-    fs::write(
-        a.join(".kio/config.toml"),
-        "[search.multi_scope]\nparallelism = 2\n",
-    )
-    .unwrap();
 
     let baseline = json_success_path(&a, &data_home, &["search", "orderstable", "--limit", "1"]);
     let delayed_output = hermetic_kio_command()
@@ -3526,11 +3417,6 @@ fn ct3_multi_006_timeout_preserves_fresh_all_failed_and_cursor_contracts() {
     json_success_path(&b, &data_home, &["init"]);
     json_success_path(&a, &data_home, &["index"]);
     json_success_path(&b, &data_home, &["index"]);
-    fs::write(
-        a.join(".kio/config.toml"),
-        "[search.multi_scope]\nparallelism = 2\nper_scope_timeout_seconds = 1\n",
-    )
-    .unwrap();
     let b_scope_id = read_scope_id(&b);
 
     // A fresh search isolates the timed-out scope, returns the healthy result,
@@ -4705,7 +4591,7 @@ fn ct3_fts_004_replica_serves_search_while_source_fts_is_rebuilt() {
 /// (so its mock vector is uncorrelated — effectively random relative to the
 /// query's).
 #[test]
-fn r23_21_hybrid_collection_pool_is_the_union_of_per_lane_candidate_depth() {
+fn r23_21_hybrid_collection_pool_includes_candidates_from_both_lanes() {
     let dir = canonical_tempdir();
     // Contextual-embedding addendum (07 §5.3, 2026-07-24): the mock vector is
     // `deterministic_embedding_vector(item.text)`, and the send path now prepends
@@ -4734,14 +4620,6 @@ fn r23_21_hybrid_collection_pool_is_the_union_of_per_lane_candidate_depth() {
     initialize_paid_ledger(&dir);
     approve_embed(&dir, "mock");
     json_success_embed(&dir, "mock", &["index"]);
-
-    // The folder config applies only to this single explicit scope.  Set it
-    // before the lane controls so all three searches exercise depth=1.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[search.rrf]\ncandidate_depth = 1\n",
-    )
-    .unwrap();
 
     // Empirically confirm the fixture gives the two backends disjoint top-1
     // picks (deterministic given the SHA256-seeded mock embedding above, not
@@ -4787,7 +4665,7 @@ fn r23_21_hybrid_collection_pool_is_the_union_of_per_lane_candidate_depth() {
     assert_eq!(
         hybrid["results"].as_array().unwrap().len(),
         2,
-        "candidate_depth=1 applies to each lane; the fused pool retains both disjoint top-1s: \
+        "the fused pool retains both lanes’ top candidates: \
          {hybrid}"
     );
     let hybrid_ids = chunk_hash_set(&hybrid);
@@ -5657,102 +5535,9 @@ fn assert_metered_sync_image_completion(dir: &TempDir, public_task: &Value) {
     assert_eq!(image_rows, 1);
 }
 
-// Scenario (b) — L2: budget-exceeded Paused tasks are sticky under a plain
-// `batch resume`, and `--override-budget` runs both adapters symmetrically.
-// Before L2, `resume --override-budget` re-paused markdownize (the override never
-// reached the executor's budget judgement) while embedding, being DB-driven, ran
-// even a Paused task without any override.
+// Resume rechecks both adapters against the current cap before sending.
 #[test]
-fn ct3_l2_budget_paused_resume_symmetry_across_adapters() {
-    let dir = canonical_tempdir();
-    // R9-2: the markdownize online task only exists for a non-text-native file, so
-    // the both-adapters budget-pause symmetry is exercised with a PDF (its
-    // deterministic baseline still produces chunks for the embedding adapter).
-    fs::write(
-        dir.path().join("budget.pdf"),
-        fake_pdf(&["スティッキー一時停止の対称性テスト本文です。"]),
-    )
-    .unwrap();
-    kio(&dir, &["init"]).assert().success();
-    initialize_paid_ledger(&dir);
-    approve_embed(&dir, "mock");
-    // A zero folder cap pauses BOTH adapters on budget.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[budget]\nmonthly_usd_cap = 0\n",
-    )
-    .unwrap();
-    // R11-2: the embedding enrichment DRIVEN inline by index budget-pauses here, so
-    // index reports exit 6 (docs/04 §5.6) with its full result JSON still on stdout.
-    let indexed = json_both_mock_code(&dir, &["index"], 6);
-    assert!(
-        indexed["paused_tasks"].as_u64().unwrap() > 0,
-        "index must disclose the budget-paused work: {indexed}"
-    );
-    let status = json_both_mock(&dir, &["status"]);
-    assert!(
-        is_budget_paused(&status, "markdownize"),
-        "markdownize must be budget-paused: {status}"
-    );
-    assert!(
-        is_budget_paused(&status, "embedding"),
-        "embedding must be budget-paused: {status}"
-    );
-
-    // resume WITHOUT override → both remain sticky-Paused (symmetry).
-    json_both_mock(&dir, &["batch", "resume"]);
-    let status = json_both_mock(&dir, &["status"]);
-    assert!(
-        is_budget_paused(&status, "markdownize"),
-        "markdownize must stay paused without override: {status}"
-    );
-    assert!(
-        is_budget_paused(&status, "embedding"),
-        "embedding must stay paused without override (L2 ii): {status}"
-    );
-
-    // resume WITH override → both execute to done (symmetry).
-    json_both_mock(&dir, &["batch", "resume", "--override-budget"]);
-    let status = json_both_mock(&dir, &["status"]);
-    assert!(
-        tasks_of_type(&status, "markdownize")
-            .iter()
-            .all(|task| task["status"] == "done"),
-        "override must run markdownize (L2 i): {status}"
-    );
-    let embedding_tasks = tasks_of_type(&status, "embedding");
-    assert!(
-        embedding_tasks
-            .iter()
-            .any(|task| task["embedding_target"]["kind"] == "chunk")
-    );
-    assert!(
-        embedding_tasks
-            .iter()
-            .any(|task| task["embedding_target"]["kind"] == "image")
-    );
-    for task in embedding_tasks {
-        match task["embedding_target"]["kind"].as_str() {
-            Some("chunk") => {
-                assert_eq!(task["status"], "done", "chunk work must complete: {status}")
-            }
-            Some("image") => {
-                // docs07 §5.3 supports PNG/JPEG and separately prices IMAGE;
-                // docs04 §5.4 requires the successful physical attempt claim.
-                assert_metered_sync_image_completion(&dir, task);
-            }
-            other => panic!("unexpected embedding target {other:?}: {status}"),
-        }
-    }
-}
-
-// An operator who raises a hard cap must be able to recheck the previously
-// paused work without using the cap-bypassing `--override-budget`.  The first
-// recheck deliberately leaves the cap at zero: it proves the command re-enters
-// the normal atomic reservation path and re-pauses both adapters without a send.
-// The second recheck raises the configured folder cap and completes both paths.
-#[test]
-fn ct3_l2_recheck_budget_enforces_the_current_cap_for_both_adapters() {
+fn ct3_plain_resume_enforces_the_current_cap_for_both_adapters() {
     let dir = canonical_tempdir();
     fs::write(
         dir.path().join("budget-recheck.pdf"),
@@ -5769,29 +5554,20 @@ fn ct3_l2_recheck_budget_enforces_the_current_cap_for_both_adapters() {
     .unwrap();
     json_both_mock_code(&dir, &["index"], 6);
 
-    let denied = json_both_mock_code(
-        &dir,
-        &["batch", "resume", "--recheck-budget", "--realtime"],
-        6,
-    );
-    assert_eq!(denied["recheck_budget"], true);
-    assert_eq!(denied["override_budget"], false);
+    json_both_mock_code(&dir, &["batch", "resume", "--realtime"], 6);
     let status = json_both_mock(&dir, &["status"]);
     assert!(
         is_budget_paused(&status, "markdownize") && is_budget_paused(&status, "embedding"),
         "the unchanged zero cap must keep both adapters paused: {status}"
     );
 
-    // Change only the configured cap, retaining `hard_stop = true`.  The CLI
-    // re-evaluates each reservation under this cap; it has no override bit.
+    // Raising the cap allows both adapters to reserve and run.
     fs::write(
         dir.path().join(".kio/config.toml"),
-        "[budget]\nmonthly_usd_cap = 1\nhard_stop = true\n",
+        "[budget]\nmonthly_usd_cap = 1\n",
     )
     .unwrap();
-    let resumed = json_both_mock(&dir, &["batch", "resume", "--recheck-budget", "--realtime"]);
-    assert_eq!(resumed["recheck_budget"], true);
-    assert_eq!(resumed["override_budget"], false);
+    json_both_mock(&dir, &["batch", "resume", "--realtime"]);
     let status = json_both_mock(&dir, &["status"]);
     assert!(
         tasks_of_type(&status, "markdownize")
@@ -5981,17 +5757,13 @@ fn ct3_l2_image_reservation_cap_denies_both_lanes_until_rechecked() {
             .collect::<Vec<_>>();
         store.replace_all(&embedding).unwrap();
     }
-    // Plain resume keeps the same sticky budget hold, just as TEXT does.
-    json_success_embed(&dir, "mock", &["batch", "resume"]);
-    assert_image_not_admitted();
     let capture = dir.path().join("image-cap-batch-capture.jsonl");
     let attribution = dir.path().join("image-cap-batch-attribution.json");
     let script = serde_json::json!({"job_name":"batches/image-cap", "capture_path":capture,
         "attribution_path":attribution,"state_sequence":["BATCH_STATE_PENDING"]})
     .to_string();
-    // Default Batch IMAGE reserves .0018432, also above this cap. Explicit
-    // recheck prevents a sticky pause alone from masquerading as admission.
-    let denied = kio(&dir, &["batch", "resume", "--recheck-budget"])
+    // Default Batch IMAGE reserves .0018432, also above this cap.
+    let denied = kio(&dir, &["batch", "resume"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .arg("--json")
@@ -6001,8 +5773,6 @@ fn ct3_l2_image_reservation_cap_denies_both_lanes_until_rechecked() {
         .stdout
         .clone();
     let denied: Value = serde_json::from_slice(&denied).unwrap();
-    assert_eq!(denied["recheck_budget"], true);
-    assert_eq!(denied["override_budget"], false);
     assert_eq!(
         denied["tasks_paused"], 1,
         "the image-only cap decision must reach the Batch result: {denied}"
@@ -6014,7 +5784,7 @@ fn ct3_l2_image_reservation_cap_denies_both_lanes_until_rechecked() {
     );
 
     set_embedding_adapter_cap(&dir, 1.0);
-    kio(&dir, &["batch", "resume", "--recheck-budget"])
+    kio(&dir, &["batch", "resume"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env("KIO_TEST_GEMINI_BATCH", &script)
         .arg("--json")
@@ -8168,136 +7938,8 @@ fn p0_external_input_cap_does_not_gate_local_extraction() {
     assert_eq!(index["normalized_files"], 1);
 }
 
-// ===========================================================================
-// R12-1: [search.rrf] / [search.diversify] were
-// documented + schema-valid but hardcoded at every call site (dead tuning knobs).
-// ===========================================================================
-
-/// A single-file scope whose file has 5 heading sections all sharing one token
-/// (so one raw_hash, 5 chunks) — the fixture for diversify dedup behavior.
-fn multi_chunk_scope() -> TempDir {
-    let dir = canonical_tempdir();
-    fs::write(
-        dir.path().join("doc.md"),
-        "# Doc\n\n\
-         ## S1\nsharedtoken alpha section body text.\n\n\
-         ## S2\nsharedtoken beta section body text.\n\n\
-         ## S3\nsharedtoken gamma section body text.\n\n\
-         ## S4\nsharedtoken delta section body text.\n\n\
-         ## S5\nsharedtoken epsilon section body text.\n",
-    )
-    .unwrap();
-    kio(&dir, &["init"]).assert().success();
-    json_success(&dir, &["index"]);
-    dir
-}
-
 fn write_scope_config(dir: &TempDir, body: &str) {
     fs::write(dir.path().join(".kio/config.toml"), body).unwrap();
-}
-
-// strategy = "off" is a real no-op (no dedup); max_per_raw_hash caps the stream —
-// both were dead before R12-1 (default MMR/3 applied regardless of config).
-#[test]
-fn r12_1_diversify_config_controls_dedup() {
-    let dir = multi_chunk_scope();
-    // PC49/PC50 (05 §1.8 L384-387): folder config.toml applies only for a
-    // single, non-`--descendants` `--scope` — the bare default (multi-scope
-    // enumeration) now uses the user (device) layer only. `--scope .` keeps
-    // this test's folder-config premise valid under the new rule.
-
-    // Default (no config): text-only -> MMR skipped -> max_per_raw_hash=3 cap.
-    let default = json_success(&dir, &["search", "sharedtoken", "--scope", "."]);
-    assert_eq!(default["results"].as_array().unwrap().len(), 3);
-
-    // strategy = "off": diversification disabled entirely -> every matching chunk.
-    write_scope_config(&dir, "[search.diversify]\nstrategy = \"off\"\n");
-    let off = json_success(&dir, &["search", "sharedtoken", "--scope", "."]);
-    assert!(
-        off["results"].as_array().unwrap().len() >= 4,
-        "off must return more than the default cap of 3: {}",
-        off["results"].as_array().unwrap().len()
-    );
-    assert_eq!(off["diversify"]["strategy"], "off");
-
-    // max_per_raw_hash = 1: cap the raw_hash to a single chunk.
-    write_scope_config(&dir, "[search.diversify]\nmax_per_raw_hash = 1\n");
-    let capped = json_success(&dir, &["search", "sharedtoken", "--scope", "."]);
-    assert_eq!(capped["results"].as_array().unwrap().len(), 1);
-}
-
-// The cursor query_hash embeds the EFFECTIVE rrf/diversify (05 §1.8:280): changing
-// [search.rrf] between pages invalidates an in-flight cursor instead of silently
-// replaying a differently-ranked page.
-#[test]
-fn r12_1_query_hash_depends_on_rrf_config() {
-    let dir = multi_chunk_scope();
-    // PC49/PC50: `--scope .` (single scope) keeps folder config effective —
-    // see `r12_1_diversify_config_controls_dedup`.
-    let page1 = json_success(
-        &dir,
-        &["search", "sharedtoken", "--limit", "1", "--scope", "."],
-    );
-    let cursor = page1["paging"]["next_cursor"]
-        .as_str()
-        .expect("cursor present");
-    // Same config -> the cursor replays fine (sanity).
-    json_success(
-        &dir,
-        &[
-            "search",
-            "sharedtoken",
-            "--limit",
-            "1",
-            "--cursor",
-            cursor,
-            "--scope",
-            ".",
-        ],
-    );
-    // Change the effective rrf -> query_hash changes -> the old cursor is rejected.
-    write_scope_config(&dir, "[search.rrf]\nk = 1\n");
-    let err = json_failure(
-        &dir,
-        &[
-            "search",
-            "sharedtoken",
-            "--limit",
-            "1",
-            "--cursor",
-            cursor,
-            "--scope",
-            ".",
-        ],
-        2,
-    );
-    assert_eq!(err["error_code"], "KIO-E-SEARCH-CURSOR-001");
-}
-
-// An unknown key under the now-typed [search.rrf] is a schema error (exit 2) — the
-// [search] block is `additionalProperties: false` after R12-1 (typo detection).
-#[test]
-fn r12_1_unknown_search_rrf_key_is_schema_error() {
-    let dir = multi_chunk_scope();
-    write_scope_config(&dir, "[search.rrf]\nnonsense_key = 1\n");
-    let err = json_failure(&dir, &["search", "sharedtoken"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
-}
-
-// [search.multi_scope] is a live execution setting; both documented keys are
-// accepted and the hard worker ceiling rejects accidental oversubscription.
-#[test]
-fn r12_1_multi_scope_config_is_wired_and_bounded() {
-    let dir = multi_chunk_scope();
-    write_scope_config(
-        &dir,
-        "[search.multi_scope]\nparallelism = 4\nper_scope_timeout_seconds = 2\n",
-    );
-    json_success(&dir, &["search", "sharedtoken"]);
-
-    write_scope_config(&dir, "[search.multi_scope]\nparallelism = 5\n");
-    let error = json_failure(&dir, &["search", "sharedtoken"], 2);
-    assert_eq!(error["error_code"], "KIO-E-CONFIG-SCHEMA-001");
 }
 
 // ===========================================================================
@@ -8567,10 +8209,6 @@ fn r12_7_search_accepts_flag_equals_value_syntax() {
     let space = json_success(&dir, &["search", "トークン TTL", "--limit", "5"]);
     assert_eq!(eq["paging"]["limit"], space["paging"]["limit"]);
 
-    // `--offset=N` and `--scope=.` are accepted (were "unknown search flag").
-    let off_eq = json_success(&dir, &["search", "トークン TTL", "--offset=1"]);
-    let off_space = json_success(&dir, &["search", "トークン TTL", "--offset", "1"]);
-    assert_eq!(off_eq["results"], off_space["results"]);
     let scoped = json_success(&dir, &["search", "トークン TTL", "--scope=."]);
     assert_eq!(scoped["searched_scopes"].as_array().unwrap().len(), 1);
 }
@@ -9026,14 +8664,14 @@ fn the_online_adapter_still_records_online_provenance() {
 /// A scope whose OCR path produced image objects, indexed through the
 /// deterministic evaluator adapter (which declares `image_object`).
 fn indexed_scope_deterministic_embed_with_images() -> TempDir {
+    indexed_scope_deterministic_embed_with_figure_pages(&["figure page one"])
+}
+
+fn indexed_scope_deterministic_embed_with_figure_pages(pages: &[&str]) -> TempDir {
     let dir = canonical_tempdir();
     // R9-2: image extraction only happens on the online OCR path, which
     // non-text-native files reach → PDF fixture.
-    fs::write(
-        dir.path().join("figures.pdf"),
-        fake_pdf(&["figure page one"]),
-    )
-    .unwrap();
+    fs::write(dir.path().join("figures.pdf"), fake_pdf(pages)).unwrap();
     kio(&dir, &["init"]).assert().success();
     // Billed mock OCR needs the explicitly initialized device ledger;
     // free deterministic embedding uses separate local execution state (04 §5.4).
@@ -10527,42 +10165,28 @@ fn an_image_inherits_the_text_lane_standing_of_the_chunk_that_cites_it() {
 /// acceptable by flooding with figures.
 #[test]
 fn images_and_chunks_share_one_max_per_raw_hash_budget() {
-    let dir = indexed_scope_deterministic_embed_with_images();
-    // PC49/PC50: folder config is only effective under a single-scope search.
-    write_scope_config(&dir, "[search.diversify]\nmax_per_raw_hash = 10\n");
-    let uncapped = json_success_deterministic_embed(
-        &dir,
-        &["search", "figure page one", "--scope", ".", "--limit", "20"],
-    );
-    assert!(
-        !image_rows(&uncapped).is_empty(),
-        "the cap must be tested against a pool that HAS an image row: {uncapped}"
-    );
-
-    write_scope_config(&dir, "[search.diversify]\nmax_per_raw_hash = 1\n");
-    let capped = json_success_deterministic_embed(
-        &dir,
-        &["search", "figure page one", "--scope", ".", "--limit", "20"],
-    );
-    let by_raw = capped["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|hit| hit["evidence_pointer"]["raw_hash"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    for raw_hash in &by_raw {
-        assert_eq!(
-            by_raw.iter().filter(|other| *other == raw_hash).count(),
-            1,
-            "one budget for both types, counted on evidence_pointer.raw_hash: {capped}"
+    let dir = indexed_scope_deterministic_embed_with_figure_pages(&[
+        "figure page one",
+        "figure page two",
+    ]);
+    for mode in ["image", "text"] {
+        let control = json_success_deterministic_embed(
+            &dir,
+            &["search", "mock ocr", "--scope", ".", "--mode", mode],
         );
+        assert_eq!(control["results"].as_array().unwrap().len(), 2, "{control}");
     }
-    // And the cap is what produced that, not an empty corpus. Without the shared
-    // budget an image row would sit alongside its citing chunk under the same
-    // raw_hash and the count above would be 2.
+    let search = json_success_deterministic_embed(
+        &dir,
+        &["search", "mock ocr", "--scope", ".", "--limit", "20"],
+    );
+    let results = search["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "one cap for chunks and images: {search}");
+    let raw_hash = &results[0]["evidence_pointer"]["raw_hash"];
     assert!(
-        uncapped["results"].as_array().unwrap().len() > capped["results"].as_array().unwrap().len(),
-        "capped {capped}\nuncapped {uncapped}"
+        results
+            .iter()
+            .all(|row| &row["evidence_pointer"]["raw_hash"] == raw_hash)
     );
 }
 

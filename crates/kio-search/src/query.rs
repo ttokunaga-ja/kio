@@ -5,6 +5,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::mmr::MmrConfig;
+use crate::rrf::RrfConfig;
 use crate::{Result, SearchError};
 
 const SHA256_PREFIX: &str = "sha256:";
@@ -33,15 +35,6 @@ pub enum ScopeSelectionMode {
 pub enum DiversifyStrategy {
     Mmr,
     GroupByRawHash,
-    Off,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DiversifyRequest {
-    pub strategy: DiversifyStrategy,
-    pub mmr_lambda: Option<f64>,
-    pub max_per_raw_hash: Option<u64>,
-    pub mmr_depth: Option<u64>,
 }
 
 /// The effective chunking generation for one participating scope.
@@ -105,11 +98,8 @@ pub struct QueryHashInput {
     pub mode: SearchMode,
     pub scope_mode: ScopeSelectionMode,
     pub scopes: Vec<String>,
-    pub diversify: DiversifyRequest,
-    pub rrf_k: u64,
-    pub rrf_candidate_depth: u64,
-    pub rrf_w_text: f64,
-    pub rrf_w_vector: f64,
+    pub diversify: MmrConfig,
+    pub rrf: RrfConfig,
     pub chunking_configs: Vec<ChunkingConfigBinding>,
     pub time_travel: TimeTravelSelector,
     /// PC24 (05 §1.5/§1.8): the page-1 query vector's digest, included in the hash
@@ -144,19 +134,19 @@ pub fn query_hash(input: &QueryHashInput) -> Result<String> {
     let mut value = json!({
         "chunking_configs": chunking_configs,
         "diversify": {
-            "enabled": input.diversify.strategy != DiversifyStrategy::Off,
-            "max_per_raw_hash": input.diversify.max_per_raw_hash.unwrap_or(3),
-            "mmr_depth": input.diversify.mmr_depth.unwrap_or(100),
-            "mmr_lambda": input.diversify.mmr_lambda.unwrap_or(0.7),
-            "strategy": strategy_name(input.diversify.strategy),
+            "enabled": true,
+            "max_per_raw_hash": input.diversify.max_per_raw_hash,
+            "mmr_depth": input.diversify.mmr_depth,
+            "mmr_lambda": input.diversify.mmr_lambda,
+            "strategy": "mmr",
         },
         "mode": search_mode_name(input.mode),
         "query": input.query.nfc().collect::<String>(),
         "rrf": {
-            "candidate_depth": input.rrf_candidate_depth,
-            "k": input.rrf_k,
-            "w_text": input.rrf_w_text,
-            "w_vector": input.rrf_w_vector,
+            "candidate_depth": input.rrf.candidate_depth,
+            "k": input.rrf.k,
+            "w_text": input.rrf.w_text,
+            "w_vector": input.rrf.w_vector,
         },
         "scope_mode": scope_mode_name(input.scope_mode),
         "scopes": scopes,
@@ -290,14 +280,6 @@ pub fn scope_mode_name(mode: ScopeSelectionMode) -> &'static str {
     }
 }
 
-pub fn strategy_name(strategy: DiversifyStrategy) -> &'static str {
-    match strategy {
-        DiversifyStrategy::Mmr => "mmr",
-        DiversifyStrategy::GroupByRawHash => "group_by_raw_hash",
-        DiversifyStrategy::Off => "off",
-    }
-}
-
 fn hash_bytes(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     format!("sha256:{}", lower_hex(&digest))
@@ -338,16 +320,8 @@ mod tests {
                 .map(|scope_id| config(scope_id, 'c'))
                 .collect(),
             scopes: scopes.into_iter().map(str::to_owned).collect(),
-            diversify: DiversifyRequest {
-                strategy: DiversifyStrategy::Mmr,
-                mmr_lambda: Some(0.7),
-                max_per_raw_hash: Some(3),
-                mmr_depth: Some(100),
-            },
-            rrf_k: 60,
-            rrf_candidate_depth: 200,
-            rrf_w_text: 1.0,
-            rrf_w_vector: 1.0,
+            diversify: crate::mmr::DEFAULT_MMR,
+            rrf: crate::rrf::DEFAULT_RRF,
             time_travel,
             query_vector_digest: None,
         }
@@ -363,16 +337,8 @@ mod tests {
                 "scope_01K3ABCDEFGHJKMNPQRSTV".to_owned(),
                 "scope_01J8ZQABCDEFGHJKMNPQRS".to_owned(),
             ],
-            diversify: DiversifyRequest {
-                strategy: DiversifyStrategy::Mmr,
-                mmr_lambda: Some(0.7),
-                max_per_raw_hash: Some(3),
-                mmr_depth: Some(100),
-            },
-            rrf_k: 60,
-            rrf_candidate_depth: 200,
-            rrf_w_text: 1.0,
-            rrf_w_vector: 1.0,
+            diversify: crate::mmr::DEFAULT_MMR,
+            rrf: crate::rrf::DEFAULT_RRF,
             chunking_configs: vec![
                 config("scope_01K3ABCDEFGHJKMNPQRSTV", 'c'),
                 config("scope_01J8ZQABCDEFGHJKMNPQRS", 'c'),
@@ -385,6 +351,24 @@ mod tests {
             hash,
             "sha256:bfd9387844c90e9d7f58ac8c9b0775c8fd20d4a2ee01936785795375dd2a93aa"
         );
+    }
+
+    #[test]
+    fn query_hash_binds_rrf_and_mmr_values() {
+        let base = input(
+            ScopeSelectionMode::All,
+            vec!["scope_a"],
+            TimeTravelSelector::default(),
+        );
+        let hash = query_hash(&base).unwrap();
+
+        let mut different_rrf = base.clone();
+        different_rrf.rrf.w_text = 2.0;
+        assert_ne!(hash, query_hash(&different_rrf).unwrap());
+
+        let mut different_mmr = base;
+        different_mmr.diversify.max_per_raw_hash = 1;
+        assert_ne!(hash, query_hash(&different_mmr).unwrap());
     }
 
     /// PC24/PC27: `query_vector_digest` changes the hash only when present (a

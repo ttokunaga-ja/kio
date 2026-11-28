@@ -84,7 +84,6 @@ fn index(online: bool) -> CommandRequest {
         yes: true,
         offline: !online,
         realtime: online,
-        batch: false,
     })
 }
 
@@ -746,7 +745,6 @@ fn configured_https_ca_failure_does_not_block_no_work_index_or_text() {
 
         offline: false,
         realtime: false,
-        batch: false,
     });
     let output = local_result(root.path(), request);
     assert!(matches!(
@@ -1101,7 +1099,6 @@ fn configured_https_embedding_metadata_does_not_acquire_unused_ca() {
 
         offline: false,
         realtime: false,
-        batch: false,
     });
     let output = local_result(root.path(), request);
     assert!(matches!(
@@ -1135,7 +1132,6 @@ fn configured_https_embedding_metadata_does_not_acquire_unused_ca() {
 
         offline: false,
         realtime: false,
-        batch: false,
     });
     let refusal = match crate::execute(&ctx, request) {
         Err(error) => format!("{error:?} {error}"),
@@ -1191,7 +1187,6 @@ fn default_local_index_keeps_baseline_and_native_work_with_unavailable_markdown(
 
             offline: false,
             realtime: false,
-            batch: false,
         }),
     );
     assert!(matches!(
@@ -1224,7 +1219,7 @@ fn exercise_unconsumed_device_config(operation: &str) {
     initialize_ledger();
     for bytes in [
         b"[budget]\nmonthly_usd_cap = -1.0\n".as_slice(),
-        b"[search]\ndefault_mode = 'invalid-unused-mode'\n".as_slice(),
+        b"[gc]\nunknown_key = true\n".as_slice(),
     ] {
         let root = fixture();
         let original = fs::read(root.path().join("note.md")).unwrap();
@@ -1359,23 +1354,30 @@ fn consumed_search_and_index_device_policy_stays_mandatory() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     initialize_ledger();
-    let root = fixture();
+    let root = PrivateTempDir::new();
+    let ctx = context(root.path());
+    crate::execute(
+        &ctx,
+        CommandRequest::Init(InitArgs {
+            path: None,
+            independent: true,
+            yes: true,
+        }),
+    )
+    .unwrap();
     let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("kio");
     if !config.exists() {
         create_private_test_directory(&config);
     }
     let path = config.join("config.toml");
-    private_bytes(&path, b"[search]\ndefault_mode = 'invalid-consumed-mode'\n");
-    let error = crate::execute(&context(root.path()), text_search()).unwrap_err();
+    private_bytes(&path, b"[observability]\nretention_days = 0\n");
+    let error = crate::execute(&ctx, text_search()).unwrap_err();
     assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
-    for invalid in [
-        "[adapter.policy]\nmax_input_bytes = 0\n",
-        "[adapter]\nlane = 'invalid-consumed-lane'\n",
-    ] {
-        replace_private_bytes(&path, invalid.as_bytes());
-        let error = crate::execute(&context(root.path()), index(false)).unwrap_err();
-        assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001", "{invalid}");
-    }
+    assert!(error.message().starts_with("config.toml:"), "{error}");
+    replace_private_bytes(&path, b"[adapter.policy]\nmax_input_bytes = 0\n");
+    let error = crate::execute(&ctx, index(false)).unwrap_err();
+    assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
+    assert!(error.message().starts_with("config.toml:"), "{error}");
 }
 
 #[test]
@@ -1421,9 +1423,7 @@ fn invalid_consumed_budget_never_dispatches_authorized_paid_query() {
     for (case, invalid) in [
         "[budget]\nmonthly_usd_capp = 1\n",
         "budget = 'bad'\n",
-        "[budget]\nhard_stop = 'bad'\n",
         "[budget]\nmonthly_usd_cap = 'bad'\n",
-        "[budget]\nwarn_at_percent = 'bad'\n",
         "[budget.per_adapter]\nembedding = 'bad'\n",
         "[budegt]\nmonthly_usd_cap = 1\n",
     ]
@@ -1477,7 +1477,6 @@ fn st04_index_and_manual_snapshot_honor_invocation_budget_before_raw_publication
 
             offline: true,
             realtime: false,
-            batch: false,
         }),
         CommandRequest::Snapshot(crate::commands::SnapshotArgs {
             action: crate::commands::SnapshotAction::Create(crate::commands::SnapshotCreateArgs {

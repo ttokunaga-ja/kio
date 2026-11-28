@@ -598,8 +598,7 @@ fn pb_text_search_budget_policy_error_remains_best_effort_and_non_mutating() {
     initialized_ledger_path(&dir);
     // Valid TOML and global config-schema shape, but `read_budget_policy`
     // rejects a folder-layer `per_adapter` policy (that constraint is
-    // device-only). There is deliberately no `[search]` key here, so normal
-    // text mode selection remains usable.
+    // device-only).
     fs::write(
         dir.path().join(".kio/config.toml"),
         "[budget.per_adapter]\nembedding = 1\n",
@@ -3139,7 +3138,6 @@ fn pb62_batch_and_single_are_clap_exactly_one() {
             "evidence",
             "verify",
             pointer.to_string().as_str(),
-            "--batch",
             path.to_str().unwrap(),
             "--json",
         ],

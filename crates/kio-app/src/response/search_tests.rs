@@ -103,7 +103,7 @@ fn empty_search() -> SearchResponse {
         error_code: None,
         warnings: Vec::new(),
         diversify: DiversifySummary {
-            strategy: DiversifyStrategy::Off,
+            strategy: DiversifyStrategy::GroupByRawHash,
             mmr_lambda: None,
         },
         aggregator: AggregatorResponse {
@@ -130,7 +130,7 @@ fn legacy_empty_search() -> Value {
         "fallback_reason": null,
         "error_code": null,
         "warnings": [],
-        "diversify": {"strategy": "off"},
+        "diversify": {"strategy": "group_by_raw_hash"},
         "aggregator": {"collection_generation": "collection-fixture"},
         "paging": {"limit": 5, "next_cursor": null},
         "searched_scopes": [],
@@ -396,14 +396,7 @@ fn scope_projection_preserves_shallow_omission_and_asymmetric_exclusions() {
 }
 
 #[test]
-fn diversify_projection_preserves_all_three_strategy_objects_and_f64() {
-    assert_projection(
-        DiversifySummary {
-            strategy: DiversifyStrategy::Off,
-            mmr_lambda: None,
-        },
-        json!({"strategy": "off"}),
-    );
+fn diversify_projection_serializes_applied_strategies() {
     for mmr_lambda in [0.0, 0.7, 1.0] {
         assert_projection(
             DiversifySummary {

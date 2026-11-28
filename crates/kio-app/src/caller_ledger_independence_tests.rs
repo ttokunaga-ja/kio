@@ -27,12 +27,8 @@ fn request(caller: Caller) -> CommandRequest {
     match caller {
         Caller::Resume => CommandRequest::Batch(BatchArgs {
             command: Some(BatchCommand::Resume(ResumeArgs {
-                recheck_budget: false,
-                override_budget: false,
-
                 offline: false,
                 realtime: false,
-                batch: false,
             })),
         }),
         Caller::Rebuild => CommandRequest::Repair(RepairArgs {
@@ -41,7 +37,6 @@ fn request(caller: Caller) -> CommandRequest {
 
                 offline: false,
                 realtime: false,
-                batch: false,
             }),
         }),
     }
@@ -74,7 +69,6 @@ fn fixture() -> PrivateTempDir {
 
             offline: true,
             realtime: false,
-            batch: false,
         }),
     )
     .unwrap();

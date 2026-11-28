@@ -16,7 +16,6 @@ use crate::search::scope::ExecScope;
 use crate::search::scope::ParsedSearch;
 use crate::search::scope::ScopeTarget;
 use crate::search::scope::ScoredCandidate;
-use crate::search::scope::SearchFailBehavior;
 use crate::search::scope::SearchableChunk;
 use crate::search_time::TimeSelector;
 use crate::search_time::TimeSelectorFlags;
@@ -25,7 +24,6 @@ use crate::settings::cache_home;
 use crate::settings::data_home;
 use crate::settings::device_logs_retention_days;
 use crate::settings::scope_logs_retention_days;
-use crate::settings::user_config_toml_path;
 use kio_core::ExitCode;
 use kio_core::KioError;
 use kio_core::Result;
@@ -45,14 +43,12 @@ use kio_search::mmr::MmrCandidate;
 use kio_search::mmr::MmrConfig;
 use kio_search::mmr::diversify_candidates;
 use kio_search::object_uri::RelatedImage;
-use kio_search::query::DiversifyRequest;
 use kio_search::query::DiversifyStrategy;
 use kio_search::query::ScopeSelectionMode;
 use kio_search::query::SearchMode;
 use kio_search::query::TimeTravelSelector;
 #[cfg(test)]
 use kio_search::rrf::BackendRank;
-use kio_search::rrf::RrfConfig;
 use rusqlite::Connection;
 use serde_json::Value;
 use serde_json::json;
@@ -60,7 +56,6 @@ use sha2::Digest;
 use sha2::Sha256;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -297,10 +292,11 @@ pub(crate) fn read_instance_figures(
 pub(crate) fn significant_related_images(
     images: Vec<RelatedImage>,
     figures: &UnitFigures,
-    min_area_ratio: f64,
     scope_id: &str,
 ) -> Vec<RelatedImage> {
-    let floor = (figures.largest as f64 * min_area_ratio).ceil() as i64;
+    // Relative to the unit's largest figure so resampling preserves the ratio.
+    const MIN_AREA_RATIO: f64 = 0.25;
+    let floor = (figures.largest as f64 * MIN_AREA_RATIO).ceil() as i64;
     images
         .into_iter()
         // An image the unit recorded no box for is not judged — being
@@ -452,11 +448,11 @@ pub(crate) fn insert_snapshot_tree_entries(
 /// strategy actually applied. Text-only (no embeddings) means MMR is skipped and
 /// only the `max_per_raw_hash` dedup runs — reported honestly as
 /// `group_by_raw_hash`, never a phantom "mmr" (K2 fix for the false report).
-pub(crate) fn diversify_merged<'a>(
-    candidates: &'a [ScoredCandidate],
+pub(crate) fn diversify_merged(
+    candidates: &[ScoredCandidate],
     resolved_mode: SearchMode,
-    request: &DiversifyRequest,
-) -> Result<(Vec<&'a ScoredCandidate>, DiversifySummary)> {
+    config: MmrConfig,
+) -> Result<(Vec<&ScoredCandidate>, DiversifySummary)> {
     let mmr_candidates = candidates
         .iter()
         .enumerate()
@@ -475,16 +471,7 @@ pub(crate) fn diversify_merged<'a>(
         })
         .collect::<Vec<_>>();
 
-    let diversified = diversify_candidates(
-        &mmr_candidates,
-        MmrConfig {
-            strategy: request.strategy,
-            mmr_lambda: request.mmr_lambda.unwrap_or(0.7),
-            max_per_raw_hash: request.max_per_raw_hash.unwrap_or(3),
-            mmr_depth: request.mmr_depth.unwrap_or(100),
-        },
-    )
-    .map_err(search_to_kio)?;
+    let diversified = diversify_candidates(&mmr_candidates, config).map_err(search_to_kio)?;
 
     let ordered = diversified
         .iter()
@@ -506,21 +493,17 @@ pub(crate) fn diversify_merged<'a>(
     let mmr_ran = matches!(
         resolved_mode,
         SearchMode::Hybrid | SearchMode::Vector | SearchMode::Image
-    ) && request.strategy == DiversifyStrategy::Mmr
-        && all_have_embeddings;
-    let summary = match request.strategy {
-        DiversifyStrategy::Off => DiversifySummary {
-            strategy: DiversifyStrategy::Off,
-            mmr_lambda: None,
-        },
-        DiversifyStrategy::Mmr if mmr_ran => DiversifySummary {
+    ) && all_have_embeddings;
+    let summary = if mmr_ran {
+        DiversifySummary {
             strategy: DiversifyStrategy::Mmr,
-            mmr_lambda: Some(request.mmr_lambda.unwrap_or(0.7)),
-        },
-        _ => DiversifySummary {
+            mmr_lambda: Some(config.mmr_lambda),
+        }
+    } else {
+        DiversifySummary {
             strategy: DiversifyStrategy::GroupByRawHash,
             mmr_lambda: None,
-        },
+        }
     };
     Ok((ordered, summary))
 }
@@ -1021,13 +1004,13 @@ pub(crate) fn parsed_search(args: SearchArgs) -> Result<ParsedSearch> {
     let Some(query) = args.query else {
         return Err(KioError::invalid_usage("search query is required"));
     };
-    let (requested_mode, explicit_mode) = match args.mode {
-        Some(SearchModeArg::Auto) => (SearchMode::Auto, true),
-        Some(SearchModeArg::Text) => (SearchMode::Text, true),
-        Some(SearchModeArg::Image) => (SearchMode::Image, true),
-        Some(SearchModeArg::Vector) => (SearchMode::Vector, true),
-        Some(SearchModeArg::Hybrid) => (SearchMode::Hybrid, true),
-        None => (SearchMode::Auto, false),
+    let requested_mode = match args.mode {
+        Some(SearchModeArg::Auto) => SearchMode::Auto,
+        Some(SearchModeArg::Text) => SearchMode::Text,
+        Some(SearchModeArg::Image) => SearchMode::Image,
+        Some(SearchModeArg::Vector) => SearchMode::Vector,
+        Some(SearchModeArg::Hybrid) => SearchMode::Hybrid,
+        None => SearchMode::Auto,
     };
     // R12-7: `--limit 0` is a meaningless value, not a silent clamp-to-1. The
     // upper cap of 100 is unchanged.
@@ -1057,201 +1040,14 @@ pub(crate) fn parsed_search(args: SearchArgs) -> Result<ParsedSearch> {
     Ok(ParsedSearch {
         query,
         requested_mode,
-        explicit_mode,
         scope: args.scope,
         descendants: args.descendants,
         all_scopes: args.all_scopes,
         limit: args.limit.min(100),
-        offset: args.offset,
         cursor: args.cursor,
         time_selector_flags,
         offline: args.offline,
     })
-}
-
-/// R11-7: `[search].default_mode` / `fail_behavior` from one config file
-/// (config.schema.json §search). Both are independent and optional; an unknown or
-/// absent value yields `None` (the config is schema-validated at startup, so an
-/// out-of-enum value is already rejected before search runs).
-fn read_search_config(path: &Path) -> Result<(Option<SearchMode>, Option<SearchFailBehavior>)> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Ok((None, None));
-    };
-    let value: toml::Value =
-        toml::from_str(&text).map_err(|err| KioError::schema(err.to_string()))?;
-    let search = value.get("search");
-    let default_mode = search
-        .and_then(|section| section.get("default_mode"))
-        .and_then(toml::Value::as_str)
-        .and_then(parse_search_mode_name);
-    let fail_behavior = search
-        .and_then(|section| section.get("fail_behavior"))
-        .and_then(toml::Value::as_str)
-        .and_then(parse_fail_behavior_name);
-    Ok((default_mode, fail_behavior))
-}
-
-/// PC49/PC50 (05 §1.8 L384-387): effective `[search]` settings. A folder
-/// config.toml wins over the user (device) config PER KEY only when
-/// `single_scope_kio_dir` is `Some` — the search is a single, non-
-/// `--descendants` `--scope <path>` (that scope's own folder value, which may
-/// differ from the CWD's — PC50's `--scope /work/other` case). For every
-/// multi-scope search (default / `--all-scopes` / `--descendants`),
-/// `single_scope_kio_dir` is `None` and only the user (device) layer is ever
-/// consulted — "scope 間で異なる folder 値の統合は定義しない". Multi-scope
-/// execution settings ([search.multi_scope] itself) are a separate namespace,
-/// resolved by the focused `multi_scope` module regardless of this rule.
-pub(crate) fn effective_search_config(
-    single_scope_kio_dir: Option<&Path>,
-    control: &ControlHandle,
-) -> Result<(Option<SearchMode>, Option<SearchFailBehavior>)> {
-    let (scope_mode, scope_fail) = match single_scope_kio_dir {
-        Some(kio_dir) => read_search_config(&kio_dir.join("config.toml"))?,
-        None => (None, None),
-    };
-    let (user_mode, user_fail) = read_search_config(&user_config_toml_path(control))?;
-    Ok((scope_mode.or(user_mode), scope_fail.or(user_fail)))
-}
-
-fn parse_search_mode_name(name: &str) -> Option<SearchMode> {
-    match name {
-        "auto" => Some(SearchMode::Auto),
-        "text" => Some(SearchMode::Text),
-        "image" => Some(SearchMode::Image),
-        "vector" => Some(SearchMode::Vector),
-        "hybrid" => Some(SearchMode::Hybrid),
-        _ => None,
-    }
-}
-
-/// R12-1: the tuning half of `[search]` parsed from ONE config file. Every key is
-/// independent and optional (schema-validated at repo open, so an out-of-range /
-/// unknown key is already rejected). `None` means "not set in this file".
-#[derive(Default)]
-pub(crate) struct SearchTuning {
-    pub(crate) rrf_k: Option<u64>,
-    pub(crate) rrf_w_text: Option<f64>,
-    pub(crate) rrf_w_vector: Option<f64>,
-    pub(crate) rrf_candidate_depth: Option<u64>,
-    pub(crate) div_enabled: Option<bool>,
-    pub(crate) div_strategy: Option<DiversifyStrategy>,
-    div_mmr_lambda: Option<f64>,
-    pub(crate) div_max_per_raw_hash: Option<u64>,
-    div_mmr_depth: Option<u64>,
-}
-
-pub(crate) fn toml_u64(value: Option<&toml::Value>) -> Option<u64> {
-    value
-        .and_then(toml::Value::as_integer)
-        .and_then(|integer| u64::try_from(integer).ok())
-}
-
-/// TOML distinguishes `1` (integer) from `1.0` (float); the schema types these as
-/// `number`, so accept either as f64.
-pub(crate) fn toml_f64(value: Option<&toml::Value>) -> Option<f64> {
-    value.and_then(|value| {
-        value
-            .as_float()
-            .or_else(|| value.as_integer().map(|integer| integer as f64))
-    })
-}
-
-fn parse_diversify_strategy(name: &str) -> Option<DiversifyStrategy> {
-    match name {
-        "mmr" => Some(DiversifyStrategy::Mmr),
-        "group_by_raw_hash" => Some(DiversifyStrategy::GroupByRawHash),
-        "off" => Some(DiversifyStrategy::Off),
-        _ => None,
-    }
-}
-
-pub(crate) fn read_search_tuning(path: &Path) -> Result<SearchTuning> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Ok(SearchTuning::default());
-    };
-    let value: toml::Value =
-        toml::from_str(&text).map_err(|err| KioError::schema(err.to_string()))?;
-    let search = value.get("search");
-    let rrf = search.and_then(|section| section.get("rrf"));
-    let diversify = search.and_then(|section| section.get("diversify"));
-    Ok(SearchTuning {
-        rrf_k: toml_u64(rrf.and_then(|rrf| rrf.get("k"))),
-        rrf_w_text: toml_f64(rrf.and_then(|rrf| rrf.get("w_text"))),
-        rrf_w_vector: toml_f64(rrf.and_then(|rrf| rrf.get("w_vector"))),
-        rrf_candidate_depth: toml_u64(rrf.and_then(|rrf| rrf.get("candidate_depth"))),
-        div_enabled: diversify
-            .and_then(|diversify| diversify.get("enabled"))
-            .and_then(toml::Value::as_bool),
-        div_strategy: diversify
-            .and_then(|diversify| diversify.get("strategy"))
-            .and_then(toml::Value::as_str)
-            .and_then(parse_diversify_strategy),
-        div_mmr_lambda: toml_f64(diversify.and_then(|diversify| diversify.get("mmr_lambda"))),
-        div_max_per_raw_hash: toml_u64(
-            diversify.and_then(|diversify| diversify.get("max_per_raw_hash")),
-        ),
-        div_mmr_depth: toml_u64(diversify.and_then(|diversify| diversify.get("mmr_depth"))),
-    })
-}
-
-/// R12-1 / PC49/PC50: effective `[search.rrf]` + `[search.diversify]` (05
-/// §1.3/§1.4/§1.8). Same `single_scope_kio_dir` rule as
-/// [`effective_search_config`] — `None` (multi-scope) consults only the user
-/// (device) layer; `Some` additionally lets that one scope's folder value win
-/// per key. These feed BOTH the ranking/dedup call sites AND the cursor
-/// `query_hash` (05 §1.8 requires the effective values, so a tuning change
-/// invalidates a stale cursor).
-pub(crate) fn effective_search_tuning(
-    single_scope_kio_dir: Option<&Path>,
-    control: &ControlHandle,
-) -> Result<(RrfConfig, DiversifyRequest)> {
-    let scope = match single_scope_kio_dir {
-        Some(kio_dir) => read_search_tuning(&kio_dir.join("config.toml"))?,
-        None => SearchTuning::default(),
-    };
-    let user = read_search_tuning(&user_config_toml_path(control))?;
-    let rrf = RrfConfig {
-        k: scope.rrf_k.or(user.rrf_k).unwrap_or(60),
-        w_text: scope.rrf_w_text.or(user.rrf_w_text).unwrap_or(1.0),
-        w_vector: scope.rrf_w_vector.or(user.rrf_w_vector).unwrap_or(1.0),
-        candidate_depth: scope
-            .rrf_candidate_depth
-            .or(user.rrf_candidate_depth)
-            .unwrap_or(200),
-    };
-    // `enabled = false` means diversification is off entirely (05 §1.4); it maps to
-    // the Off strategy, which is a TRUE no-op (no MMR, no dedup — R12-1). Otherwise
-    // use the configured strategy, default MMR.
-    let enabled = scope.div_enabled.or(user.div_enabled).unwrap_or(true);
-    let strategy = if enabled {
-        scope
-            .div_strategy
-            .or(user.div_strategy)
-            .unwrap_or(DiversifyStrategy::Mmr)
-    } else {
-        DiversifyStrategy::Off
-    };
-    let diversify = DiversifyRequest {
-        strategy,
-        mmr_lambda: Some(scope.div_mmr_lambda.or(user.div_mmr_lambda).unwrap_or(0.7)),
-        max_per_raw_hash: Some(
-            scope
-                .div_max_per_raw_hash
-                .or(user.div_max_per_raw_hash)
-                .unwrap_or(3),
-        ),
-        mmr_depth: Some(scope.div_mmr_depth.or(user.div_mmr_depth).unwrap_or(100)),
-    };
-    Ok((rrf, diversify))
-}
-
-fn parse_fail_behavior_name(name: &str) -> Option<SearchFailBehavior> {
-    match name {
-        "fallback" => Some(SearchFailBehavior::Fallback),
-        "warn" => Some(SearchFailBehavior::Warn),
-        "error" => Some(SearchFailBehavior::Error),
-        _ => None,
-    }
 }
 
 /// Materialize the live chunks of a scope for local Evidence Pointer short-hash

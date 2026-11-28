@@ -557,30 +557,12 @@ pub(crate) enum TaskChargeOutcome {
 /// `phase1_intent`'s own cleanup guard refuses a second phase 1 while one is open
 /// (04 §5.8 順序規範) — so "does an open row already exist for this task key" is
 /// the whole rule, independent of which retryable error kind left it open.
-///
-/// `bypass_cap_denial` folds together the two documented reasons a Denied cap
-/// check must still proceed to a real reservation (docs/04 §5.4):
-/// `kio batch resume --override-budget` (applied "symmetrically" to
-/// markdownize/embedding — a one-shot, per-invocation override), and
-/// `[budget] hard_stop = false` (F5's persistent soft-stop config: "record the
-/// charge and continue over cap" instead of pausing). Both are applied HERE at
-/// the call site rather than inside `ops::check_then_reserve` itself: that
-/// function's own `BudgetCapConfig`/CL56-61 contract tests pin an
-/// unconditional check-then-reserve with no override or hard_stop parameter of
-/// its own (this session's read of `kio_pipeline::ledger::ops`'s existing,
-/// already-contract-tested API surface — extending it is out of this item's
-/// scope, flagged in the report), so a Denied result under either bypass
-/// condition falls through to the same `phase1_intent` the Allowed/
-/// ExemptZeroCost arms use, skipping only the cap comparison — the
-/// reservation itself, and everything downstream of it (settlement,
-/// `intent_token`, `stale_after_at`), is unchanged.
 pub(crate) fn reserve_or_reuse_task_charge(
     ctx: &Invocation<'_>,
     ledger: &LedgerDb,
     key: &LedgerTaskKey,
     candidate_usd: f64,
     caps: &BudgetCapConfig,
-    bypass_cap_denial: bool,
     // Batch-lane wiring (04 §5.8 相 1): the fresh reservation's
     // `batch_requests.request_kind`. Every pre-existing caller passes
     // `RequestKind::Sync` (behavior unchanged — `stale_after_at` computed from
@@ -606,7 +588,6 @@ pub(crate) fn reserve_or_reuse_task_charge(
         caps,
         request_kind,
         sync_timeout,
-        bypass_cap_denial,
     )
     .map_err(pipeline_to_kio)?;
     Ok(match outcome {

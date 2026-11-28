@@ -444,8 +444,9 @@ fn free_embedding_and_vector_search_leave_initialized_ledger_unchanged() {
     make_owner_private(&config_dir);
     fs::write(
         config_dir.join("config.toml"),
-        "[budget]\nmonthly_usd_cap = 0.0\nhard_stop = true\n[budget.per_adapter]\nembedding = 0.0\n",
-    ).unwrap();
+        "[budget]\nmonthly_usd_cap = 0.0\n[budget.per_adapter]\nembedding = 0.0\n",
+    )
+    .unwrap();
     let before = ledger_artifacts(&fixture);
     for args in [
         vec!["index", "--yes", "--offline"],

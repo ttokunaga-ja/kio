@@ -72,16 +72,10 @@ Kio の現在の CLI 契約。
 ```bash
 kio init [<path>]                       # <path> (省略時 = カレント) の .kio を作成
 kio status                              # ファイル状態 / pending タスク / budget
-kio index [--preview|--yes] [--offline] [--realtime|--batch]  # 取り込み。local ingest の確認は preview / --yes。
-                                        # --realtime/--batch は turnaround (レーン) の選択で、端末の外部送信状態 とは別軸。
-                                        # レーンの解決順は CLI > scope config > user config > 既定 (Batch)。
-                                        # config キーは `[adapter] lane = "batch" | "realtime"` (03 §11)。
-                                        # --realtime は OCR と embedding を**両方まとめて**即時レーンへ倒す
-                                        # (レーン単価は 07 §4 の価格解決規則に従う)。--batch はその逆向き上書き。
-                                        # 同じ --realtime/--batch を batch resume / batch retry / repair rebuild-db /
-                                        # reindex も受ける (いずれも online 送信を駆動するため)。
+kio index [--preview|--yes] [--offline] [--realtime]  # 取り込み。local ingest の確認は preview / --yes。
+                                        # 既定は Batch。--realtime は OCR と embedding の両方を
+                                        # 即時レーンで実行する (レーン単価は 07 §4)。
                                         # 端末の外部送信状態と --offline の境界は 07 §3 に従う。
-                                        # index の結果には外部送信の保留理由を含める。
 kio root register [path] (--preview|--yes) [--resume <OPERATION_ID>]
                                         # 明示的に moved managed root を再登録する。path 省略時は cwd。
                                         # --preview と --yes は排他で必須。preview は registry を作成せず、書込みもしない。
@@ -107,15 +101,13 @@ kio ledger backup --to <absolute-directory>
 kio ledger restore --from <absolute-directory>
                                         # authority-bound backup から missing device ledger だけを restore
 kio ledger recover                      # 台帳の保留書込みを明示検査・回復
-kio batch resume [--recheck-budget|--override-budget] [--offline]
-                                        # 中断タスクの再開。--recheck-budget は上限を変更した後に
-                                        # 現在の hard cap を再判定して budget pause を再開する。
-                                        # 新規の予算停止時は該当上限・予約必要額・再開コマンドを stderr に表示。
-                                        # --override-budget は current cap 自体を無視するため別用途。
+kio batch resume [--offline] [--realtime]
+                                        # 中断タスクの再開。新規予約時に現行の上限を再判定する。
+                                        # 予算停止時は該当上限・予約必要額・再開コマンドを stderr に表示。
                                         # OFF でも送信済み Batch は回収する。--offline は照会・出力取得・cleanup も止める。
                                         # markdownize online タスクと embedding enrichment パスを両方駆動 (04-pipeline.md §5.4)
                                         # --json は Mistral Batch 回収で失敗を検出した場合に mistral_failures（固定理由の配列）を返す。
-kio batch retry [--offline] [--reset-violations <selector> --yes] [--resend-unknown <selector> --yes]
+kio batch retry [--offline] [--realtime] [--reset-violations <selector> --yes] [--resend-unknown <selector> --yes]
                                         # failed タスクの再試行 (markdownize + embedding。backoff/retry 予算を尊重)。
                                         # --reset-violations = 検証済み Adapter 更新後に contract_violation_count を 0 へ戻す
                                         # (selector は abandon と同形: intent_token または 4 組タスクキー — 曖昧時は拒否。
@@ -127,7 +119,7 @@ kio batch retry [--offline] [--reset-violations <selector> --yes] [--resend-unkn
                                         # 対象だけを Pending へ戻す。次の明示的 online 実行が 現行ポリシー・端末状態・秘密送信確認・予算 を再検査し、
                                         # 新しい reservation で送信する。OCR の明示再送は以前の incremental 応答を繰り返さず Full request を選ぶ。
                                         # 以前の同期送信は既に課金されている可能性がある。
-                                        # `--reset-violations`、`--offline`、`--realtime`、`--batch` とは併用不可。
+                                        # `--reset-violations`、`--offline`、`--realtime` とは併用不可。
 kio batch abandon <intent_token|scope/adapter/input_hash/tool_profile_hash> [--yes]
                                         # 照合が恒久不能な in-flight Batch job の打ち切り (estimated 記帳 + terminal 化。
                                         # 指定子は intent_token または batch_requests の 4 組タスクキー (3 組では別
@@ -136,7 +128,7 @@ kio batch abandon <intent_token|scope/adapter/input_hash/tool_profile_hash> [--y
                                         # 端末確認または `--yes` 必須（非対話/JSON は `--yes` 必須）。`--yes` はこの確認だけを省略し、egress や budget 承認を与えない。残骸掃除完了まで intent_token は保持 — 04-pipeline.md §5.8。
                                         # 対象行が無い場合 (terminal 確定済み・device 行の剪定後を含む) は
                                         # 対象なしの冪等成功 — exit 0 + 「対象なし」表示 (04 §5.4))
-kio repair rebuild-db [--offline] [--realtime|--batch]   # SQLite 再構築 (10-operations.md §7.5)。
+kio repair rebuild-db [--offline] [--realtime]   # SQLite 再構築 (10-operations.md §7.5)。
 kio repair verify-objects [--prune-orphans [--yes]]               # CAS 整合性検証。
 kio repair registry-prune [--yes]                                 # 恒久到達不能な registry stale 行の確認付き退役 (10-operations.md §3)
 kio repair recover-restore                                        # 中断した managed restore の journal を明示回復
@@ -176,7 +168,7 @@ kio tag --delete <name>                 # canonical ref を .kio/.lock 下で at
                                         # 行は残す (監査保全 — 「ref の無い names 行 = 正常」と整合。
                                         # 付替えは削除 → 再作成の 2 操作 — 専用 retarget は持たない)
 kio purge <path|--raw-hash <h>> --reason <reason> [--erase-tombstone] [--yes]  # 詳細 §6 (確認プロンプト必須 — --yes で省略)
-kio reindex [--regenerate] [--at <commit>] [--yes] [--offline] [--realtime|--batch]  # --at = 過去 snapshot の embedding 再生成 (05-runtime.md §1)。
+kio reindex [--regenerate] [--at <commit>] [--yes] [--offline] [--realtime]  # --at = 過去 snapshot の embedding 再生成 (05-runtime.md §1)。
                                         # --regenerate = 新 gen で再 normalize / 再 embedding (Step 3)。
                                         # --regenerate は first-instance-wins の
                                         # 明示経路で gen+1 の新 instance を作る (07-adapter-spec.md §9。もう 1 つの合法経路 =
@@ -489,7 +481,7 @@ preview 内容:
 
 # 3. Search
 
-デフォルトは全 indexed scope を対象とし、mode は実効 `[search].default_mode` (既定 auto = hybrid → text fallback — [05-runtime.md §1](05-runtime.md)) に従う。scope の列挙・結果統合・部分失敗・cursor は [05-runtime.md §1.8](05-runtime.md) の multi-scope search 契約に従う。
+デフォルトは全 indexed scope を対象とし、mode は`auto` (hybrid → text fallback — [05-runtime.md §1](05-runtime.md)) に従う。scope の列挙・結果統合・部分失敗・cursor は [05-runtime.md §1.8](05-runtime.md) の multi-scope search 契約に従う。
 
 ```bash
 kio search "認証仕様"
@@ -503,18 +495,14 @@ kio search "..." --scope ./Research [--descendants]
 kio search "..." --all-scopes
 
 # モード
-kio search "..."              # 実効 [search].default_mode (既定 auto = hybrid → text fallback — 05 §1.8)
-kio search "..." --mode <auto|text|image|vector|hybrid>   # 当該実行の上書き。config の同名 enum と 1 対 1。
+kio search "..."              # 既定 auto (hybrid → text fallback — 05 §1.8)
+kio search "..." --mode <auto|text|image|vector|hybrid>   # 当該実行の検索モードを指定。
                               #   text   = text only
                               #   image  = 候補を画像に限定 (05 §1.1)。
                               #            text と対になる軸。ベクトル不可時は error
                               #   vector = vector only。失敗時は error
-                              #   hybrid = hybrid 強制。失敗時は fail_behavior 設定に従う
-                              # (承認なし (embedding_not_authorized)・--offline は対象外 — 通常は text
-                              #  fallback。明示 vector/image は error にする。
-                              #  embedding_in_flight は技術的失敗として対象。
-                              #  正本 05-runtime.md §1.1 consent gate)
-kio search "..." [--offline]   # HTTP query embedding の承認は 07 §3 に従う
+                              #   hybrid = hybrid を要求。vector が利用不能なら text に縮退
+kio search "..." [--offline]   # HTTP query embedding の送信条件は 07 §3 に従う
                                        # --offline は loopback を含む通信を止める。
                                        # native EG2 / in-process deterministic は利用できる。
                                        # cursor replay は cache vector を再利用するが current gate / cursor 検査は残る。
@@ -528,7 +516,7 @@ kio search "..." --include-deleted
 kio search "..." --since 7d
 
 # paging / 結果制御
-kio search "..." --limit 20 [--offset 20|--cursor <token>]
+kio search "..." --limit 20 [--cursor <token>]
 kio search "..." --json                 # 機械可読
 ```
 

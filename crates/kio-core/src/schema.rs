@@ -60,9 +60,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn search_tuning_section_is_rejected() {
+        let retired = json!({"search": {"rrf": {"k": 60}}});
+        let projected = project_config_sections(&retired, &["observability", "adapter"]).unwrap();
+        assert_eq!(projected, retired);
+        let error = validate_json_schema(SchemaKind::Config, &projected).unwrap_err();
+        assert_eq!(error.error_code(), "KIO-E-CONFIG-SCHEMA-001");
+    }
+
+    #[test]
     fn config_projection_ignores_known_unused_sections_and_preserves_unknown_names() {
         let value =
-            json!({"budget": {"monthly_usd_cap": 1}, "search": {"default_mode": "invalid-unused"}});
+            json!({"budget": {"monthly_usd_cap": 1}, "observability": {"retention_days": 0}});
         let projected = project_config_sections(&value, &["budget"]).unwrap();
         assert_eq!(projected, json!({"budget": {"monthly_usd_cap": 1}}));
         validate_json_schema(SchemaKind::Config, &projected).unwrap();

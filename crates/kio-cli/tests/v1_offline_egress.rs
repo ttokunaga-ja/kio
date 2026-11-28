@@ -38,15 +38,6 @@ enum Lane {
     Batch,
 }
 
-impl Lane {
-    fn invocation_flag(self) -> &'static str {
-        match self {
-            Self::Sync => "--realtime",
-            Self::Batch => "--batch",
-        }
-    }
-}
-
 struct Fixture {
     _temp: TempDir,
     root: PathBuf,
@@ -213,19 +204,11 @@ fn offline_batch_resume_and_retry_block_sync_and_batch_ocr_egress() {
         let ledger_before = fixture.ledger_counts();
         let output_before = markdownize_task(&fixture.ok(&["status"]))["output_ref"].clone();
 
-        // The override must not weaken the explicit offline boundary.  Exercise
-        // both recovery verbs: resume can dispatch Pending work; retry must
-        // likewise leave it untouched when an operator selected --offline.
-        for args in [
-            vec![
-                "batch",
-                "resume",
-                "--offline",
-                "--override-budget",
-                lane.invocation_flag(),
-            ],
-            vec!["batch", "retry", "--offline", lane.invocation_flag()],
-        ] {
+        for verb in ["resume", "retry"] {
+            let mut args = vec!["batch", verb, "--offline"];
+            if matches!(lane, Lane::Sync) {
+                args.push("--realtime");
+            }
             let batch = batch_script(&trace);
             let mut command = fixture.command(&args);
             command
@@ -263,7 +246,11 @@ fn offline_batch_resume_and_retry_block_sync_and_batch_ocr_egress() {
         // selected hermetic provider once online.  This distinguishes a true
         // offline egress block from an invalid fixture or absent approval.
         let batch = batch_script(&trace);
-        let mut command = fixture.command(&["batch", "resume", lane.invocation_flag()]);
+        let mut args = vec!["batch", "resume"];
+        if matches!(lane, Lane::Sync) {
+            args.push("--realtime");
+        }
+        let mut command = fixture.command(&args);
         command
             .env("KIO_TEST_MISTRAL_OCR", "mock")
             .env("KIO_TEST_MISTRAL_BATCH", batch)

@@ -39,8 +39,6 @@ use crate::search::query::build_query_plan;
 use crate::search::query::cursor_mode_from_selection;
 use crate::search::query::cursor_query_vector_error;
 use crate::search::query::diversify_merged;
-use crate::search::query::effective_search_config;
-use crate::search::query::effective_search_tuning;
 use crate::search::query::parsed_search;
 use crate::search::query::persist_query_vector_cache;
 use crate::search::query::query_tokens;
@@ -61,7 +59,6 @@ use crate::search::scope::ResultPayload;
 use crate::search::scope::ScopeEmbedState;
 use crate::search::scope::ScopeOutcome;
 use crate::search::scope::ScopeSearchError;
-use crate::search::scope::SearchFailBehavior;
 use crate::search::scope::SearchedScopeInfo;
 use crate::search::scope::VEC_PROFILE_ABSENT_REASON;
 use crate::search::scope::VEC_PROFILE_INCOMPATIBLE_REASON;
@@ -87,8 +84,6 @@ use crate::search_time::reconcile_cursor_selector;
 use crate::search_time::since_cutoff_utc;
 use crate::search_time::validate_cursor_cutoff;
 use crate::settings::cursor_signing_key;
-use crate::settings::related_images_min_area_ratio;
-use crate::settings::user_config_toml_path;
 use kio_core::ExitCode;
 use kio_core::KioError;
 use kio_core::Result;
@@ -105,7 +100,6 @@ use kio_search::evidence::issue_evidence_pointer;
 use kio_search::object_uri::extract_related_images;
 use kio_search::query::ChunkingConfigBinding;
 use kio_search::query::QueryHashInput;
-use kio_search::query::ScopeSelectionMode;
 use kio_search::query::SearchMode;
 use kio_search::query::query_hash;
 use serde_json::json;
@@ -147,19 +141,10 @@ fn run_search_inner(
     }
     let repo = ctx.open_search_repository()?;
 
-    let multi_scope_settings = multi_scope::effective_settings(
-        &repo.kio_dir().join("config.toml"),
-        &user_config_toml_path(ctx.control),
-    )?;
-
     // Page 1 enumerates scopes (registry-based, K3); later pages replay the frozen
     // scope set stored in the cursor (05 §1.8 — the cursor scope set is truth).
     // The scope set must be known before mode resolution (K4), because vector
     // availability depends on the actual per-scope embedding indexes (03 §7).
-    // PC49/PC50: it must ALSO be known before `[search]` config resolution
-    // (moved below this block, was above it) — whether folder config may
-    // apply at all depends on whether this is a single-scope or multi-scope
-    // search (05 §1.8 L384-387).
     // O1(b): cursors are HMAC-signed with a device-local key; decode verifies the
     // signature, so a forged / tampered token is rejected (KIO-E-SEARCH-CURSOR-001)
     // before its frozen scope set is ever trusted.
@@ -401,34 +386,9 @@ fn run_search_inner(
         ));
     }
 
-    // PC49/PC50 (05 §1.8 L384-387): folder config.toml applies only for a
-    // single, non-`--descendants` `--scope <path>` — every other scope_mode
-    // (All / Descendants) uses the user (device) layer exclusively, even when
-    // the CWD itself happens to be one of the searched scopes and carries its
-    // own folder override.
-    let single_scope_kio_dir = (scope_mode == ScopeSelectionMode::Scope)
-        .then(|| exec_scopes.first().map(|exec| exec.target.kio_dir.clone()))
-        .flatten();
-    // R11-7: apply the `[search]` config (config.schema.json §search). `default_mode`
-    // seeds the requested mode ONLY when no CLI `--text`/`--vector`/`--hybrid` was
-    // given (the flag always wins); `fail_behavior` governs what auto/--hybrid does
-    // when no vector backend is available. Both were schema-valid + documented but
-    // entirely unwired before (the [search] version of the R10-2 config drift).
-    let (config_default_mode, config_fail_behavior) =
-        effective_search_config(single_scope_kio_dir.as_deref(), ctx.control)?;
-    // R12-1: effective `[search.rrf]` / `[search.diversify]` (05 §1.3/§1.4). These
-    // were documented + schema-valid but hardcoded at every call site (RRF fuse,
-    // diversify, query_hash) — the tuning keys were dead. Read them once and thread
-    // them through so config actually changes ranking/dedup AND invalidates a stale
-    // cursor via query_hash.
-    let (rrf_config, diversify_request) =
-        effective_search_tuning(single_scope_kio_dir.as_deref(), ctx.control)?;
-    let requested_mode = if parsed.explicit_mode {
-        parsed.requested_mode
-    } else {
-        config_default_mode.unwrap_or(parsed.requested_mode)
-    };
-    let fail_behavior = config_fail_behavior.unwrap_or(SearchFailBehavior::Fallback);
+    let requested_mode = parsed.requested_mode;
+    let rrf_config = kio_search::rrf::DEFAULT_RRF;
+    let mmr_config = kio_search::mmr::DEFAULT_MMR;
 
     // Direct search opens the device replica once and keeps that connection for
     // both scope preparation and candidate selection.  In particular, do not
@@ -507,18 +467,12 @@ fn run_search_inner(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    // Mode resolution (05 §1.1). O2: the query embedding is SENT to the online
-    // embedding endpoint, so it must not be computed until the resolved mode
-    // actually uses vectors AND the scope's embedding opt-in (07 §3) is granted.
-    // Judge vector availability from cheap predicates (endpoint + opt-in + query
-    // length + per-scope compat) — never by eagerly calling the adapter.
-    // QA21/23: the AND-gate's profile match needs the adapter's CURRENT
-    // `tool_profile_hash` alongside its `tool_id`.
+    // Resolve vector availability from the selected adapter, current send
+    // conditions, query length, and replica profiles before computing a vector.
     let query_embeddable = parsed.query.chars().count() >= 2;
     let adapter_identity = active_embedding_adapter_identity(adapter_settings, ctx.control)?;
     let adapter_id = adapter_identity.as_ref().map(|(id, _)| id.clone());
-    // The evaluator has no transport. A selected loopback endpoint remains
-    // eligible offline, subject to its current device approval.
+    // Native and in-process execution need no network transport.
     let active_embedding = embedding_execution(adapter_settings, ctx.control);
     let uses_endpoint = active_embedding.is_some_and(|execution| execution.uses_endpoint());
     let embedding_opt_in = if !uses_endpoint && active_embedding.is_some() {
@@ -541,8 +495,7 @@ fn run_search_inner(
     let mut vector_precheck = resolve_vector_availability(
         requested_mode,
         &replica_embedding_states,
-        // Offline blocks only the selected external transport. Endpoint and
-        // current-approval checks remain independent predicates below.
+        // Offline also blocks loopback endpoints.
         parsed.offline
             && active_embedding
                 .is_none_or(|execution| !embedding_transport_allowed(execution, true)),
@@ -564,7 +517,7 @@ fn run_search_inner(
         vector_precheck =
             VectorAvailability::NativeUnavailable(crate::eg2::WorkerError::ModelMissing);
     }
-    let precheck_mode = resolve_search_mode(requested_mode, &vector_precheck, fail_behavior)?;
+    let precheck_mode = resolve_search_mode(requested_mode, &vector_precheck)?;
     // Budget disclosure is observational for every search mode, including free
     // local embeddings. Missing or unavailable billing state never means zero.
     let ledger_path = ledger_db_path(ctx.control);
@@ -617,7 +570,7 @@ fn run_search_inner(
                 }
                 // PC7: the adapter's response failed its 07 §5.3 acceptance
                 // check — a distinct technical failure from a generic
-                // "unavailable" (both are fail_behavior-governed, PC2).
+                // "unavailable".
                 Some(QueryEmbeddingOutcome::ContractViolation) => {
                     vector_failure = VectorAvailability::Unavailable {
                         reason: "embedding_contract_violation",
@@ -670,7 +623,7 @@ fn run_search_inner(
     } else {
         vector_precheck
     };
-    let mode = resolve_search_mode(requested_mode, &vector, fail_behavior)?;
+    let mode = resolve_search_mode(requested_mode, &vector)?;
     // PC24 (05 §1.5/§1.8): the page-1 query vector's digest — present only
     // when a vector was actually obtained (vector|hybrid), matching
     // `query_embedding`'s own condition exactly. `None` in text mode omits
@@ -716,11 +669,8 @@ fn run_search_inner(
             mode: mode.resolved,
             scope_mode,
             scopes: scope_ids,
-            diversify: diversify_request.clone(),
-            rrf_k: rrf_config.k,
-            rrf_candidate_depth: rrf_config.candidate_depth,
-            rrf_w_text: rrf_config.w_text,
-            rrf_w_vector: rrf_config.w_vector,
+            diversify: mmr_config,
+            rrf: rrf_config,
             chunking_configs,
             time_travel: selector_for_search(&time_selector),
             // PC24: replay recomputes using the token's OWN recorded digest —
@@ -758,20 +708,19 @@ fn run_search_inner(
     let scope_delay_control = ctx.scope_delay_test_control();
 
     let replica_selector = aggregator_selector(&time_selector);
-    let scope_executions =
-        multi_scope::run_ordered(exec_scopes.len(), multi_scope_settings, |idx, deadline| {
-            prepare_scope_from_replica_header(
-                &exec_scopes[idx],
-                replica_headers
-                    .get(&exec_scopes[idx].target.scope_id)
-                    .and_then(Option::as_ref),
-                &time_selector,
-                since_cutoff.as_deref(),
-                deadline,
-                &scope_delay_control,
-                ctx.control,
-            )
-        });
+    let scope_executions = multi_scope::run_ordered(exec_scopes.len(), |idx, deadline| {
+        prepare_scope_from_replica_header(
+            &exec_scopes[idx],
+            replica_headers
+                .get(&exec_scopes[idx].target.scope_id)
+                .and_then(Option::as_ref),
+            &time_selector,
+            since_cutoff.as_deref(),
+            deadline,
+            &scope_delay_control,
+            ctx.control,
+        )
+    });
     for (idx, execution) in scope_executions.into_iter().enumerate() {
         let exec = &exec_scopes[idx];
         let result = match execution {
@@ -1252,11 +1201,8 @@ fn run_search_inner(
             mode: mode.resolved,
             scope_mode,
             scopes: active_scope_ids,
-            diversify: diversify_request.clone(),
-            rrf_k: rrf_config.k,
-            rrf_candidate_depth: rrf_config.candidate_depth,
-            rrf_w_text: rrf_config.w_text,
-            rrf_w_vector: rrf_config.w_vector,
+            diversify: mmr_config,
+            rrf: rrf_config,
             chunking_configs: active_configs,
             time_travel: selector_for_search(&time_selector),
             query_vector_digest: query_vector_digest.clone(),
@@ -1477,9 +1423,7 @@ fn run_search_inner(
 
     // Diversify the merged pool once (05 §1.8 step 4). Text-only -> MMR is skipped;
     // only the raw_hash dedup runs (spanning scopes and pages, CT3-MULTI-003).
-    // R12-1: the effective `[search.diversify]` request drives it (was a fixed literal).
-    let (ordered, diversify_summary) =
-        diversify_merged(&candidates, mode.resolved, &diversify_request)?;
+    let (ordered, diversify_summary) = diversify_merged(&candidates, mode.resolved, mmr_config)?;
 
     // Historical/deleted path aliases inherit their semantic parent's score and
     // are expanded only after global MMR/dedup. Group order is stable by
@@ -1567,14 +1511,14 @@ fn run_search_inner(
         }
     }
 
-    // Global skip: cursor consumed (summed across scopes) or --offset (05 §1.5).
+    // Global skip: cursor consumed (summed across scopes) (05 §1.5).
     let total_skip = match &decoded_cursor {
         Some(cursor) => cursor
             .scopes
             .iter()
             .map(|scope| scope.consumed)
             .sum::<u64>() as usize,
-        None => parsed.offset.unwrap_or(0) as usize,
+        None => 0,
     };
     let limit = parsed.limit as usize;
     let slice_start = total_skip.min(expanded.len());
@@ -1582,8 +1526,7 @@ fn run_search_inner(
     let page = &expanded[slice_start..slice_end];
 
     // Per-scope consumed = candidates from that scope within the first `slice_end`
-    // positions of the deterministic stream (uniform for cursor and --offset,
-    // CT3-CURSOR-006). Preserves the frozen scope set even at 0 consumed.
+    // positions of the deterministic stream. Preserves the frozen scope set even at 0 consumed.
     let mut signed_exclusions = excluded
         .iter()
         .map(|entry| CursorExcludedScope {
@@ -1669,11 +1612,7 @@ fn run_search_inner(
     };
 
     let mut results = Vec::new();
-    // Resolved once for the whole response, and the per-unit figure sizes it
-    // needs are memoized across rows — a page of results is usually a handful
-    // of units, so this is a few reads, not one per row.
-    let min_area_ratio =
-        related_images_min_area_ratio(single_scope_kio_dir.as_deref(), ctx.control)?;
+    // Reuse per-unit figure sizes across all rows on this page.
     let mut unit_figures: UnitFigureCache = BTreeMap::new();
     for hit in page {
         let candidate = hit.candidate;
@@ -1767,7 +1706,7 @@ fn run_search_inner(
             // Then keep only what is worth opening. The extractor above must
             // stay exhaustive (it doubles as the liveness scanner), so the
             // narrowing happens here and only for what this response shows.
-            if min_area_ratio > 0.0 && !related_images.is_empty() {
+            if !related_images.is_empty() {
                 let key = (
                     candidate.meta.raw_hash.clone(),
                     candidate.meta.tool_profile_hash.clone(),
@@ -1786,12 +1725,8 @@ fn run_search_inner(
                     )
                 });
                 if let Some(figures) = instance.get(&candidate.meta.unit_key) {
-                    related_images = significant_related_images(
-                        related_images,
-                        figures,
-                        min_area_ratio,
-                        &candidate.scope_id,
-                    );
+                    related_images =
+                        significant_related_images(related_images, figures, &candidate.scope_id);
                 }
             }
             if !related_images.is_empty()
@@ -1844,10 +1779,7 @@ fn run_search_inner(
         fallback: mode.fallback,
         fallback_reason: mode.fallback_reason,
         error_code: mode.error_code,
-        // PC3 / §R note-1 ruling: `warnings[]` array (replaces the retired
-        // singular `warning` field) — non-empty only under
-        // [search].fail_behavior = "warn" text fallback.
-        warnings: mode.warnings,
+        warnings: Vec::new(),
         diversify: diversify_summary,
         aggregator: AggregatorResponse {
             collection_generation: global_ranks.collection_generation,
@@ -1953,7 +1885,6 @@ mod tool_lock_tests {
                 include_deleted: false,
                 since: None,
                 limit: 10,
-                offset: None,
                 cursor: Some("invalid cursor".into()),
                 offline: true,
             },

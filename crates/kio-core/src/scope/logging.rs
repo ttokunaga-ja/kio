@@ -21,26 +21,6 @@ pub fn read_logs_retention_days(config_toml_path: &Path) -> Option<u32> {
         .filter(|days| (1..=3650).contains(days))
 }
 
-/// `[adapter] lane` — the online send lane this config prefers, as a raw
-/// string (`"batch"` | `"realtime"`; the schema constrains the enum, so this
-/// read is defensive). `None` when the key is absent or unreadable, which
-/// leaves the caller on its own default.
-///
-/// One key governs BOTH online adapters by ruling (07 §5.3, 2026-07-24): a
-/// run never splits markdownize onto one lane and embedding onto the other,
-/// so there is deliberately no per-adapter form of this key.
-#[must_use]
-pub fn read_adapter_lane(config_toml_path: &Path) -> Option<String> {
-    let text = fs::read_to_string(config_toml_path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    value
-        .get("adapter")
-        .and_then(|adapter| adapter.get("lane"))
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned)
-        .filter(|lane| lane == "batch" || lane == "realtime")
-}
-
 /// R13-3: append `value` to the fixed-name JSONL at `path`, first performing a
 /// best-effort daily rotation + retention prune (docs/06 §12 / docs/10 §11.6:
 /// "日次ローテーション、保持 30 日 (config 上書き可)"). logrotate style: when the

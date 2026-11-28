@@ -24,7 +24,6 @@ fn offline_index(root: &Path) -> crate::response::CommandResponse {
 
             offline: true,
             realtime: false,
-            batch: false,
         }),
     )
     .unwrap()

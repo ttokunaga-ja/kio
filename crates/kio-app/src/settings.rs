@@ -46,88 +46,6 @@ fn read_max_input_bytes_config(path: &Path) -> Option<u64> {
         .and_then(|bytes| u64::try_from(bytes).ok())
 }
 
-const SEARCH_CONFIG_MAX_BYTES: u64 = 1024 * 1024;
-
-/// Smallest share of its page's largest figure that a `related_images[]` entry
-/// must occupy to be worth an Agent's `kio open`.
-///
-/// **Measured, not chosen.** Across the four `/layout-parsing` captures in
-/// `kio-adapter/tests/fixtures/layout-parsing/`, decoration tops out at 10.7%
-/// of the page's largest figure while every real figure sits at 83.6% or above
-/// — a 7.8x gap this lands in the middle of. Four pages is a thin basis, which
-/// is why the value is a knob and why nothing is discarded at index time: raise
-/// it, lower it, or set it to 0 to keep every reference, and the next search
-/// obeys without a re-index.
-///
-/// Relative to the page's own largest figure rather than to the page area, so
-/// it survives a resolution change. Re-rendering the same infographic through
-/// the PDF path resamples it to 96% and moves every absolute area with it.
-const RELATED_IMAGES_MIN_AREA_RATIO_DEFAULT: f64 = 0.25;
-
-/// Effective `[search] related_images_min_area_ratio`, under the same PC49/PC50
-/// layering as every other `[search]` key ([`effective_search_config`]): a
-/// folder value counts only for a single, non-`--descendants` `--scope`, and a
-/// multi-scope search reads the user layer alone. One response cannot hold two
-/// floors, and taking the CWD's would let a scope that merely happens to be
-/// nearby decide how another scope's figures are presented.
-pub(crate) fn related_images_min_area_ratio(
-    single_scope_kio_dir: Option<&Path>,
-    control: &ControlHandle,
-) -> Result<f64> {
-    if let Some(kio_dir) = single_scope_kio_dir
-        && let Some(ratio) = read_related_images_min_area_ratio(&kio_dir.join("config.toml"))?
-    {
-        return Ok(ratio);
-    }
-    Ok(
-        read_related_images_min_area_ratio(&user_config_toml_path(control))?
-            .unwrap_or(RELATED_IMAGES_MIN_AREA_RATIO_DEFAULT),
-    )
-}
-
-fn read_related_images_min_area_ratio(path: &Path) -> Result<Option<f64>> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(KioError::io(error.to_string(), path.display().to_string()));
-        }
-    }
-    let bytes = read_bounded_regular_file(path, SEARCH_CONFIG_MAX_BYTES)?;
-    let text = std::str::from_utf8(&bytes).map_err(|error| {
-        KioError::schema(format!(
-            "search config is not valid UTF-8 at {}: {error}",
-            path.display()
-        ))
-    })?;
-    let value: toml::Value = toml::from_str(text).map_err(|error| {
-        KioError::schema(format!(
-            "invalid search config at {}: {error}",
-            path.display()
-        ))
-    })?;
-    let Some(ratio) = value
-        .get("search")
-        .and_then(|search| search.get("related_images_min_area_ratio"))
-    else {
-        return Ok(None);
-    };
-    // An integer `0` or `1` is what a person writes for "keep everything" or
-    // "keep only the biggest", so accept both spellings rather than making the
-    // decimal point load-bearing.
-    let ratio = ratio
-        .as_float()
-        .or_else(|| ratio.as_integer().map(|value| value as f64))
-        .filter(|value| (0.0..=1.0).contains(value))
-        .ok_or_else(|| {
-            KioError::schema(format!(
-                "related_images_min_area_ratio must be a number in 0.0..=1.0 at {}",
-                path.display()
-            ))
-        })?;
-    Ok(Some(ratio))
-}
-
 /// R13-3: the observability logs (metrics device-global, access scope-local) go
 /// through the shared rotating writer so they get the documented daily rotation +
 /// retention prune (docs/06 §12 / docs/10 §11.6), same as events/errors. Rotation
@@ -275,56 +193,55 @@ pub(crate) fn validate_user_config_for_command(
     validate_device_config_path(&user_config_toml_path(control), usage)
 }
 
-/// Called only when CLI/scope precedence selects the device lane.
-pub(crate) fn validate_user_adapter_lane(control: &ControlHandle) -> Result<()> {
-    validate_device_config_path(&user_config_toml_path(control), DeviceConfigUse::Lane)
-}
-
 #[derive(Clone, Copy)]
 enum DeviceConfigUse<'a> {
     Search,
     Budget,
-    Lane,
     Input,
     Transport(&'a str),
 }
 
 fn validate_device_config_path(path: &Path, usage: DeviceConfigUse<'_>) -> Result<()> {
-    if !path.is_file() {
-        return Ok(());
-    }
-    let text = fs::read_to_string(path)
-        .map_err(|err| KioError::io(err.to_string(), path.display().to_string()))?;
+    let text = if matches!(usage, DeviceConfigUse::Search) {
+        match fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(KioError::io(err.to_string(), path.display().to_string())),
+        }
+        const MAX_SEARCH_CONFIG_BYTES: u64 = 1024 * 1024;
+        String::from_utf8(read_bounded_regular_file(path, MAX_SEARCH_CONFIG_BYTES)?)
+            .map_err(|err| KioError::schema(err.to_string()))?
+    } else {
+        if !path.is_file() {
+            return Ok(());
+        }
+        fs::read_to_string(path)
+            .map_err(|err| KioError::io(err.to_string(), path.display().to_string()))?
+    };
     let toml_value: toml::Value =
         toml::from_str(&text).map_err(|err| KioError::schema(err.to_string()))?;
     let value =
         serde_json::to_value(&toml_value).map_err(|err| KioError::schema(err.to_string()))?;
     let selected: &[&str] = match usage {
-        DeviceConfigUse::Search => &["search", "observability"],
+        DeviceConfigUse::Search => &["observability"],
         DeviceConfigUse::Budget => &["budget"],
         _ => &["adapter"],
     };
     let mut value = kio_core::schema::project_config_sections(&value, selected)?;
-    if let Some(adapter) = value.get_mut("adapter").and_then(Value::as_object_mut) {
-        if !matches!(usage, DeviceConfigUse::Lane) {
-            adapter.remove("lane");
-        }
-        if matches!(usage, DeviceConfigUse::Lane) {
-            adapter.remove("policy");
-        } else if let Some(policy) = adapter.get_mut("policy").and_then(Value::as_object_mut) {
-            // Remove only known, unconsumed keys. Unknown keys in a selected
-            // policy container remain visible to the closed schema.
-            for key in ["max_input_bytes", "offline_api"] {
-                let selected = match usage {
-                    DeviceConfigUse::Input => key == "max_input_bytes",
-                    DeviceConfigUse::Transport(mode) => key == mode,
-                    _ => false,
-                };
-                if !selected {
-                    policy.remove(key);
-                }
+    if let Some(policy) = value
+        .pointer_mut("/adapter/policy")
+        .and_then(Value::as_object_mut)
+    {
+        // Keep unknown keys visible to the closed schema.
+        match usage {
+            DeviceConfigUse::Input => policy.remove("offline_api"),
+            DeviceConfigUse::Transport("offline_api") => policy.remove("max_input_bytes"),
+            DeviceConfigUse::Transport(_) => {
+                policy.remove("offline_api");
+                policy.remove("max_input_bytes")
             }
-        }
+            _ => None,
+        };
     }
     validate_json_schema(SchemaKind::Config, &value)?;
     kio_core::scope::enforce_config_semantics(&value)
@@ -509,4 +426,33 @@ pub(crate) fn batch_recovery_context(
         ledger.control(),
     )
     .map_err(|error| kio_adapter::AdapterError::ConfigSchema(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_device_config_rejects_oversized_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        let error = validate_device_config_path(&path, DeviceConfigUse::Search).unwrap_err();
+        assert_eq!(error.error_code(), "KIO-E-STORE-OBJECT-OVERSIZED-001");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn search_device_config_rejects_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.toml");
+        let path = dir.path().join("config.toml");
+        fs::write(&target, "[observability]\nretention_days = 7\n").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let error = validate_device_config_path(&path, DeviceConfigUse::Search).unwrap_err();
+        assert_eq!(error.error_code(), "KIO-E-STORE-CORRUPT-001");
+    }
 }

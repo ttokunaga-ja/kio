@@ -467,37 +467,8 @@ fn pc1_pc5_offline_with_explicit_vector_is_a_hard_error() {
     assert_eq!(err["error_code"], "KIO-E-SEARCH-VEC-UNAVAIL-001");
 }
 
-/// PC2 (05 §1.1 L56-59): `fail_behavior = "error"` never escalates the
-/// user-intent `--offline` fallback to a hard error for auto/`--hybrid` — only
-/// technical causes are governed by `fail_behavior`.
-#[test]
-fn pc2_fail_behavior_error_does_not_escalate_offline() {
-    let dir = indexed_scope();
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[search]\nfail_behavior = \"error\"\n",
-    )
-    .unwrap();
-    let search = success_with_external_embedding(
-        &dir,
-        &[
-            "search",
-            "tokentestterm",
-            "--mode",
-            "hybrid",
-            "--offline",
-            "--scope",
-            ".",
-        ],
-    );
-    assert_eq!(search["resolved_mode"], "text");
-    assert_eq!(search["fallback"], true);
-    assert_eq!(search["fallback_reason"], "offline");
-}
-
 /// PC3 / §R note-1 ruling (2026-07-22): the response always carries a
-/// `warnings[]` array (never the retired singular `warning` field), empty
-/// when `fail_behavior` did not fire.
+/// `warnings[]` array, empty for the default search.
 #[test]
 fn pc3_warnings_field_is_always_an_array_empty_by_default() {
     let dir = indexed_scope();
@@ -926,79 +897,6 @@ fn search_response_budget_status_reuses_preflight_snapshot_after_folder_cap_writ
 // §D — candidate_depth (PC15-17)
 // ---------------------------------------------------------------------------
 
-/// PC15/PC17 (05 §1.3 L119-121): `[search.rrf].candidate_depth` reaches the
-/// text backend's SQL `LIMIT` — raising it above the old literal `200`
-/// changes the number of ranked candidates a high-hit-count query can return,
-/// instead of being silently capped at 200 regardless of configuration.
-#[test]
-fn pc15_pc17_candidate_depth_configuration_is_not_hardcoded_to_200() {
-    let dir = canonical_tempdir();
-    // One document deliberately contains 210 distinct, nonempty heading
-    // records. The indexer still has to parse, chunk, persist, and search all
-    // 210 real Markdown chunks, without paying filesystem setup/teardown for
-    // 210 separate paths.
-    let document = (0..210)
-        .map(|i| format!("## Depth probe {i}\n\ndepthprobeterm unique marker {i}\n\n"))
-        .collect::<String>();
-    fs::write(dir.path().join("depth-probe.md"), document).unwrap();
-    init(&dir);
-    // One raw Markdown object intentionally produces all chunks in this
-    // bounded fixture. Disable raw-hash diversification so it does not mask
-    // the candidate-depth pool that this contract measures.
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[search.diversify]\nenabled = false\n",
-    )
-    .unwrap();
-    success(&dir, &["index", "--offline"]);
-
-    // `--limit` itself caps at 100 (unrelated, pre-existing), so probe the
-    // candidate POOL size via `--offset` instead: with the default
-    // candidate_depth=200 and 210 total matches, position 200 is beyond the
-    // pool (nothing survives to rank there) — offset=200 must be empty.
-    let default_depth = success(
-        &dir,
-        &[
-            "search",
-            "depthprobeterm",
-            "--offset",
-            "200",
-            "--limit",
-            "5",
-            "--scope",
-            ".",
-        ],
-    );
-    assert!(
-        default_depth["results"].as_array().unwrap().is_empty(),
-        "default candidate_depth=200 must not let a 210-match query rank past position 200: {default_depth}"
-    );
-
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[search.rrf]\ncandidate_depth = 205\n\n[search.diversify]\nenabled = false\n",
-    )
-    .unwrap();
-    let raised = success(
-        &dir,
-        &[
-            "search",
-            "depthprobeterm",
-            "--offset",
-            "200",
-            "--limit",
-            "5",
-            "--scope",
-            ".",
-        ],
-    );
-    assert_eq!(
-        raised["results"].as_array().unwrap().len(),
-        5,
-        "candidate_depth=205 must let positions 200-204 rank (the old literal 200 never could): {raised}"
-    );
-}
-
 /// R23-17 (05 §1.3 L146-157, 2026-07-22 feedback #3): replica candidate SQL
 /// applies the resolved current binding relation before `candidate_depth`.
 /// The retired per-scope inner-LIMIT escalation was only needed because it
@@ -1007,7 +905,7 @@ fn pc15_pc17_candidate_depth_configuration_is_not_hardcoded_to_200() {
 /// are then deleted; 1 "survivor" document mentions it once (weak bm25,
 /// formerly fifth). After a writer publishes the refreshed replica, historical
 /// victim chunks may remain available to history selectors but must not consume
-/// a current-search `candidate_depth=2` slot ahead of the survivor.
+/// a candidate slot ahead of the survivor.
 #[test]
 fn r23_17_replica_filters_ineligible_rows_before_candidate_depth() {
     let dir = canonical_tempdir();
@@ -1047,11 +945,6 @@ fn r23_17_replica_filters_ineligible_rows_before_candidate_depth() {
     for i in 0..4 {
         fs::remove_file(dir.path().join(format!("victim{i}.md"))).unwrap();
     }
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[search.rrf]\ncandidate_depth = 2\n",
-    )
-    .unwrap();
     success(&dir, &["index", "--offline"]);
     let escalated = success(
         &dir,
@@ -2026,7 +1919,7 @@ fn pc47_at_a_shallow_commit_itself_still_hard_fails() {
 }
 
 // ---------------------------------------------------------------------------
-// §L / §M — canonical scope matching (confirmed, PC48), device-layer config (PC49-50)
+// §L / §M — canonical scope matching and default mode
 // ---------------------------------------------------------------------------
 
 /// PC48 [confirmed] (05 §1.8 L375): `--scope <path>` without `--descendants`
@@ -2091,39 +1984,16 @@ fn pc48_scope_flag_is_exact_match_not_string_prefix() {
     );
 }
 
-/// PC49 (05 §1.8 L384-387): a multi-scope search (the bare default — no
-/// `--scope`) uses ONLY the user (device) config layer for `[search]`
-/// — a folder `default_mode` override in the CWD's own `.kio/config.toml`
-/// does not apply, even though the CWD itself is one of the searched scopes.
 #[test]
-fn pc49_multiscope_search_ignores_folder_default_mode() {
+fn unspecified_search_mode_is_auto_for_all_or_one_scope() {
     let dir = indexed_scope();
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[search]\ndefault_mode = \"vector\"\n",
-    )
-    .unwrap();
-    // Bare default (no --scope): multi-scope enumeration, per 05 §1.8 — the
-    // folder's default_mode="vector" override must NOT apply, so with no
-    // embedding endpoint configured this resolves through auto's own default
-    // (not a --vector-explicit hard error).
-    let search = success(&dir, &["search", "tokentestterm"]);
-    assert_ne!(search["requested_mode"], "vector");
-}
-
-/// PC50: the SAME folder `default_mode` override DOES apply for a single,
-/// explicit `--scope .` — the complement of PC49 (folder config is not
-/// disabled outright, only inapplicable to multi-scope enumeration).
-#[test]
-fn pc50_single_explicit_scope_search_applies_folder_default_mode() {
-    let dir = indexed_scope();
-    fs::write(
-        dir.path().join(".kio/config.toml"),
-        "[search]\ndefault_mode = \"text\"\n",
-    )
-    .unwrap();
-    let search = success(&dir, &["search", "tokentestterm", "--scope", "."]);
-    assert_eq!(search["requested_mode"], "text");
+    for args in [
+        &["search", "tokentestterm"][..],
+        &["search", "tokentestterm", "--scope", "."][..],
+    ] {
+        let search = success(&dir, args);
+        assert_eq!(search["requested_mode"], "auto");
+    }
 }
 
 // ---------------------------------------------------------------------------

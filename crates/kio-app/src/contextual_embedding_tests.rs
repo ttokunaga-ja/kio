@@ -160,7 +160,6 @@ fn index(context: &AppContext) {
 
             offline: true,
             realtime: false,
-            batch: false,
         }),
     )
     .unwrap();
@@ -175,7 +174,6 @@ fn rebuild(context: &AppContext) {
 
                 offline: true,
                 realtime: false,
-                batch: false,
             }),
         }),
     )
@@ -574,12 +572,8 @@ fn batch_resume_repairs_interrupted_replica_publication_without_embedding_work()
             &context,
             CommandRequest::Batch(BatchArgs {
                 command: Some(BatchCommand::Resume(ResumeArgs {
-                    recheck_budget: false,
-                    override_budget: false,
-
                     offline: true,
                     realtime: false,
-                    batch: false,
                 })),
             }),
         )
@@ -668,7 +662,6 @@ fn new_chunk_associations_with_cached_contexts_complete_without_execution() {
 
                 offline: true,
                 realtime: false,
-                batch: false,
             }),
         )
         .map(|response| match response.body {
@@ -1432,8 +1425,7 @@ fn contextual_task_mixed_outcomes_crash_recovery_and_retry_are_independent() {
         })
         .unwrap();
     let retry =
-        filter_embeddable_by_task_state(&store, work[1..].to_vec(), &profile, false, &control)
-            .unwrap();
+        filter_embeddable_by_task_state(&store, work[1..].to_vec(), &profile, &control).unwrap();
     assert_eq!(retry.len(), 1);
     assert_eq!(retry[0].work_key, work[1].work_key);
 
@@ -1449,9 +1441,7 @@ fn contextual_task_mixed_outcomes_crash_recovery_and_retry_are_independent() {
         .unwrap();
     let before = fs::read(repo.kio_dir().join("tasks.jsonl")).unwrap();
     assert!(validate_embedding_task_bindings(&store, &work, &profile).is_err());
-    assert!(
-        filter_embeddable_by_task_state(&store, work.clone(), &profile, false, &control).is_err()
-    );
+    assert!(filter_embeddable_by_task_state(&store, work.clone(), &profile, &control).is_err());
     assert!(enqueue_embedding_tasks(&store, &repo, &work, &profile, true, now).is_err());
     assert_eq!(
         fs::read(repo.kio_dir().join("tasks.jsonl")).unwrap(),
@@ -1713,7 +1703,6 @@ fn o3_fresh_local_image_claim_survives_competing_enrichment() {
             locks: &locks,
         },
         &repo,
-        false,
         false,
         false,
         None,

@@ -210,10 +210,7 @@ fn cand_064_malformed_tool_lock_blocks_batch_before_task_mutation() {
     )
     .unwrap();
 
-    for args in [
-        &["batch", "resume", "--override-budget"][..],
-        &["batch", "retry"][..],
-    ] {
+    for args in [&["batch", "resume"][..], &["batch", "retry"][..]] {
         let err = json_failure(&scope, &xdg, args, 2);
         assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
         assert!(
@@ -228,10 +225,7 @@ fn cand_064_malformed_tool_lock_blocks_batch_before_task_mutation() {
     }
 
     fs::remove_file(scope.join(".kio/tool-lock.json")).unwrap();
-    for args in [
-        &["batch", "resume", "--override-budget"][..],
-        &["batch", "retry"][..],
-    ] {
+    for args in [&["batch", "resume"][..], &["batch", "retry"][..]] {
         let err = json_failure(&scope, &xdg, args, 2);
         assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
         assert!(

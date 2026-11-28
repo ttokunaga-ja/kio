@@ -433,8 +433,7 @@ pub(crate) fn register_scope(ctx: &Invocation<'_>, repo: &Repository, indexed: b
 }
 
 /// `participates_in_global_search` (defaults to true, 05 §1.8). The config schema
-/// (config.schema.json) puts this under `[scope]`; `[search]` is also accepted for
-/// robustness. Either way, absence means "participates".
+/// (config.schema.json) puts this under `[scope]`.
 pub(crate) fn participates_in_global_search(kio_dir: &Path) -> bool {
     let path = kio_dir.join("config.toml");
     let Ok(text) = fs::read_to_string(&path) else {
@@ -443,16 +442,11 @@ pub(crate) fn participates_in_global_search(kio_dir: &Path) -> bool {
     let Ok(value) = toml::from_str::<toml::Value>(&text) else {
         return true;
     };
-    for section in ["scope", "search"] {
-        if let Some(flag) = value
-            .get(section)
-            .and_then(|table| table.get("participates_in_global_search"))
-            .and_then(toml::Value::as_bool)
-        {
-            return flag;
-        }
-    }
-    true
+    value
+        .get("scope")
+        .and_then(|table| table.get("participates_in_global_search"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(true)
 }
 
 pub(crate) fn scope_target(root: &Path, control: &ControlHandle) -> Result<ScopeTarget> {

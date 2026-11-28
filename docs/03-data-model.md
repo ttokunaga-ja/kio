@@ -34,7 +34,7 @@ raw / prepared / image / normalized_unit_object / chunk / embedding / manifest /
 .kio/
   .store-gate         init 時に全 OS で作る必須の空 regular file (恒久的な concurrency gate)
   HEAD
-  config.toml         folder-scope の設定 (ignore, search, budget)
+  config.toml         folder-scope の設定（除外、横断検索への参加、予算）
   scope.json          scope_id (init 時採番の ULID、以後不変) とこのフォルダ自身・子 .kio リンク
                       (旧称 folder.json は廃止)
   tool-lock.json      Adapter capability 記録 (cmd/url/auth は含めない)
@@ -1139,11 +1139,6 @@ Markdownize / Embedding は Kio 組込み Adapter を使う。`cmd` / `args` に
 participates_in_global_search = true
 [embedding]
 external_send = "text_and_images" # 既定。もう一つの値は text_only
-[adapter]                  # online 送信レーン。価格解決は 07 §4
-lane = "batch"             # "batch" (既定・半額) | "realtime" (即時・単価 2 倍)
-                           # OCR と embedding の**両方**に同時に効く — 片方だけ別レーンにはできない。
-                           # 解決順は network opt-in と同形: CLI (--realtime/--batch) > 本キー
-                           # (scope) > user config の同キー > 既定 (batch)。
 [budget]                   # folder cap (任意の追加制限)。device cap との判定は 04-pipeline.md §5.4
 monthly_usd_cap = 10.0
 [gc]

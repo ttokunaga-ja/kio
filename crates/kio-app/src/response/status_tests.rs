@@ -31,8 +31,6 @@ fn uninitialized_budget() -> BudgetStatusResponse {
         folder_remaining_usd: None,
         cap_kind: None,
         device_per_adapter: BTreeMap::new(),
-        hard_stop: true,
-        warn_at_percent: 80,
         warned: false,
         warning: None,
         ledger_status: Some("uninitialized".to_owned()),
@@ -42,8 +40,8 @@ fn uninitialized_budget() -> BudgetStatusResponse {
 fn legacy_uninitialized_budget() -> Value {
     json!({"budget_status":"unknown","budget_reason":"KIO-E-LEDGER-UNINITIALIZED-001","month":"2026-10","device_monthly_usd_cap":20.0,"folder_monthly_usd_cap":null,
         "device_spent_usd":null,"folder_spent_usd":null,"device_remaining_usd":null,
-        "folder_remaining_usd":null,"cap_kind":null,"device_per_adapter":{},"hard_stop":true,
-        "warn_at_percent":80,"warned":false,"warning":null,"ledger_status":"uninitialized"})
+        "folder_remaining_usd":null,"cap_kind":null,"device_per_adapter":{},
+        "warned":false,"warning":null,"ledger_status":"uninitialized"})
 }
 
 fn records<T: serde::Serialize + serde::de::DeserializeOwned>(
@@ -137,7 +135,7 @@ fn status_budget_projection_preserves_initialized_caps_warning_and_omitted_ledge
         let legacy = json!({"budget_status":"known","budget_reason":null,"month":"2026-10","device_monthly_usd_cap":20.0,
             "folder_monthly_usd_cap":folder_cap,"device_spent_usd":18.0,"folder_spent_usd":4.0,
             "device_remaining_usd":2.0,"folder_remaining_usd":folder_remaining,"cap_kind":cap_kind,
-            "device_per_adapter":per_adapter,"hard_stop":true,"warn_at_percent":80,
+            "device_per_adapter":per_adapter,
             "warned":warning.is_some(),"warning":warning});
         assert_projection(
             BudgetStatusResponse {
@@ -152,8 +150,6 @@ fn status_budget_projection_preserves_initialized_caps_warning_and_omitted_ledge
                 folder_remaining_usd: folder_remaining,
                 cap_kind: Some(cap_kind),
                 device_per_adapter: per_adapter,
-                hard_stop: true,
-                warn_at_percent: 80,
                 warned: warning.is_some(),
                 warning: warning.map(str::to_owned),
                 ledger_status: None,

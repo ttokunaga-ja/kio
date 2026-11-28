@@ -893,7 +893,7 @@ pub(crate) fn enqueue_embedding_tasks(
 }
 
 /// L2(ii)/L7 target selection: drop chunks whose embedding task must not run in
-/// this pass — a sticky budget-Paused task (unless `override_budget`), a Failed
+/// this pass — a budget-paused task awaiting resume, a Failed
 /// task that is not retry-eligible (unelapsed `next_retry_at`, or non-retryable /
 /// attempts exhausted), or (QA3, docs/04-pipeline.md §5.2–5.3) a rate-limited
 /// Pending task whose `next_retry_at` backoff has not yet elapsed. Failed
@@ -903,7 +903,6 @@ pub(crate) fn filter_embeddable_by_task_state(
     task_store: &TaskStore,
     pending: Vec<EmbeddableChunk>,
     profile: &DeclaredEmbeddingProfile,
-    override_budget: bool,
     control: &ControlHandle,
 ) -> Result<Vec<EmbeddableChunk>> {
     validate_embedding_task_bindings(task_store, &pending, profile)?;
@@ -926,7 +925,7 @@ pub(crate) fn filter_embeddable_by_task_state(
                 Some(tasks) => tasks
                     .iter()
                     .filter(|task| task.fallback_reason.as_deref() != Some(RETIRED_NON_LIVE))
-                    .all(|task| embeddable_task_state(task, override_budget, control)),
+                    .all(|task| embeddable_task_state(task, control)),
                 // No task row yet (should not happen post-enqueue): embed it.
                 None => true,
             }
@@ -935,15 +934,11 @@ pub(crate) fn filter_embeddable_by_task_state(
 }
 
 /// Whether an embedding task's current state permits embedding its chunk now.
-fn embeddable_task_state(
-    task: &TaskDescriptor,
-    override_budget: bool,
-    control: &ControlHandle,
-) -> bool {
+fn embeddable_task_state(task: &TaskDescriptor, control: &ControlHandle) -> bool {
     match task.status {
         TaskStatus::Paused => match task.fallback_reason.as_deref() {
-            // Sticky budget pause (L2 ii): only an explicit override re-includes it.
-            Some("budget_exceeded") => override_budget,
+            // Resume releases the hold before attempting a new reservation.
+            Some("budget_exceeded") => false,
             // R21-1: a secrets hold must NEVER be re-driven into the send pipeline by a
             // sendable chunk (e.g. a non-secret content-twin whose JOIN fan-out shares
             // this held task's output_ref) — only `--send-secrets` (which flips the task

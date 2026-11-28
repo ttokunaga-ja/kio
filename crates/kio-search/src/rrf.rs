@@ -14,6 +14,13 @@ pub struct RrfConfig {
     pub candidate_depth: u64,
 }
 
+pub const DEFAULT_RRF: RrfConfig = RrfConfig {
+    k: 60,
+    w_text: 1.0,
+    w_vector: 1.0,
+    candidate_depth: 200,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendRank {
     pub chunk_hash: String,
@@ -97,17 +104,7 @@ mod tests {
                 rank: i as u64 + 1,
             })
             .collect::<Vec<_>>();
-        let fused = fuse_rrf(
-            &text,
-            &vector,
-            RrfConfig {
-                k: 60,
-                w_text: 1.0,
-                w_vector: 1.0,
-                candidate_depth: 200,
-            },
-        )
-        .unwrap();
+        let fused = fuse_rrf(&text, &vector, DEFAULT_RRF).unwrap();
         assert_eq!(
             fused
                 .iter()
@@ -116,47 +113,6 @@ mod tests {
             vec!["c2", "c1", "c3", "c4", "c5"]
         );
         assert!((fused[0].rrf_score - 123.0 / 3782.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn r12_1_rrf_weights_change_order() {
-        // Same inputs as ct3_hybrid_004, but weighting the vector backend only
-        // (w_text=0) yields the vector order, not the balanced fusion order — proof
-        // the `[search.rrf]` weights are honored (were hardcoded before R12-1).
-        let text = ["c1", "c2", "c3", "c4"]
-            .into_iter()
-            .enumerate()
-            .map(|(i, chunk)| BackendRank {
-                chunk_hash: chunk.to_owned(),
-                rank: i as u64 + 1,
-            })
-            .collect::<Vec<_>>();
-        let vector = ["c2", "c3", "c1", "c5"]
-            .into_iter()
-            .enumerate()
-            .map(|(i, chunk)| BackendRank {
-                chunk_hash: chunk.to_owned(),
-                rank: i as u64 + 1,
-            })
-            .collect::<Vec<_>>();
-        let fused = fuse_rrf(
-            &text,
-            &vector,
-            RrfConfig {
-                k: 60,
-                w_text: 0.0,
-                w_vector: 1.0,
-                candidate_depth: 200,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            fused
-                .iter()
-                .map(|c| c.chunk_hash.as_str())
-                .collect::<Vec<_>>(),
-            vec!["c2", "c3", "c1", "c5", "c4"]
-        );
     }
 
     #[test]
@@ -170,12 +126,7 @@ mod tests {
                 chunk_hash: "c4".to_owned(),
                 rank: 1,
             }],
-            RrfConfig {
-                k: 60,
-                w_text: 1.0,
-                w_vector: 1.0,
-                candidate_depth: 200,
-            },
+            DEFAULT_RRF,
         )
         .unwrap();
         assert_eq!(fused[0].chunk_hash, "c4");
