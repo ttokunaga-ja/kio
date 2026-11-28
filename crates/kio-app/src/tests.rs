@@ -2759,31 +2759,6 @@ fn r23_markdown_charge_and_send_share_one_verified_input() {
 }
 
 #[test]
-fn r12_1_read_search_tuning_parses_documented_keys() {
-    use crate::search::query::read_search_tuning;
-    use kio_search::query::DiversifyStrategy;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    std::fs::write(
-        &path,
-        "[search.rrf]\nk = 5\nw_text = 0.0\nw_vector = 2.0\ncandidate_depth = 7\n\
-             [search.diversify]\nenabled = true\nstrategy = \"off\"\nmax_per_raw_hash = 1\n",
-    )
-    .unwrap();
-    let tuning = read_search_tuning(&path).unwrap();
-    assert_eq!(tuning.rrf_k, Some(5));
-    assert_eq!(tuning.rrf_w_text, Some(0.0));
-    assert_eq!(tuning.rrf_w_vector, Some(2.0));
-    assert_eq!(tuning.rrf_candidate_depth, Some(7));
-    assert_eq!(tuning.div_enabled, Some(true));
-    assert_eq!(tuning.div_strategy, Some(DiversifyStrategy::Off));
-    assert_eq!(tuning.div_max_per_raw_hash, Some(1));
-    // Absent file -> every field None (falls back to defaults at resolution).
-    let empty = read_search_tuning(&dir.path().join("nope.toml")).unwrap();
-    assert!(empty.rrf_k.is_none() && empty.div_strategy.is_none());
-}
-
-#[test]
 fn r12_1_read_incremental_tuning_parses_documented_keys() {
     use crate::settings::read_incremental_tuning;
     let dir = tempfile::tempdir().unwrap();
@@ -4578,7 +4553,6 @@ fn search_request(mode: Option<crate::commands::SearchMode>) -> crate::commands:
         include_deleted: false,
         since: None,
         limit: 20,
-        offset: None,
         cursor: None,
         online: false,
         offline: false,
@@ -4592,10 +4566,8 @@ fn constructed_search_request_preserves_mode_and_limit_validation() {
     )))
     .unwrap();
     assert_eq!(parsed.requested_mode, kio_search::query::SearchMode::Vector);
-    assert!(parsed.explicit_mode);
     let parsed = crate::search::query::parsed_search(search_request(None)).unwrap();
     assert_eq!(parsed.requested_mode, kio_search::query::SearchMode::Auto);
-    assert!(!parsed.explicit_mode);
     let mut request = search_request(None);
     request.limit = 0;
     assert!(crate::search::query::parsed_search(request).is_err());

@@ -425,7 +425,6 @@ pub struct SearchArgs {
     pub include_deleted: bool,
     pub since: Option<String>,
     pub limit: u64,
-    pub offset: Option<u64>,
     pub cursor: Option<String>,
     pub online: bool,
     pub offline: bool,

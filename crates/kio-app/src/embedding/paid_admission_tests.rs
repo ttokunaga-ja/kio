@@ -57,7 +57,6 @@ fn query(text: &str) -> CommandRequest {
         include_deleted: false,
         since: None,
         limit: 20,
-        offset: None,
         cursor: None,
         online: true,
         offline: false,

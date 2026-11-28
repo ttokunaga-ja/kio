@@ -81,12 +81,12 @@ PROC-11	低／対象者限定	変換器全体の資源・終了権限の確認�
 PROC-13	低／対象者限定	定期実行の opt-in・state 同一性と、限定した一時残骸の回復は維持する	keep	維持	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:4737
 PROC-14	低／対象者限定	docs05 の常駐・scheduler installer 不在という記述が、実装済み watch service と矛盾する	remove	残件候補（各項目の完了は個別確認）	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:4805
 PROC-15	低／対象者限定	対象 OS の build 拒否は対応範囲の明示として維持する	keep	維持	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:4873
-SRCH-01	低／対象者限定	更新・policy 変化・cache 消失で cursor を無効化	keep	維持	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:4911
+SRCH-01	低／対象者限定	更新・policy 変化・cache 消失で cursor を無効化	keep	維持。順位計算の内部値も cursor に束縛	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:4911
 SRCH-02	低／対象者限定	cursor / Evidence の構造・サイズ制限	keep	維持	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:4964
 SRCH-03	低／対象者限定	Evidence batch の件数・scope・累計読取上限	relax	残件候補（各項目の完了は個別確認）	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5017
 SRCH-04	低／対象者限定	読み取り専用の batch 入力に single-link を要求	relax	残件候補（各項目の完了は個別確認）	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5060
 SRCH-05	低／対象者限定	read-only retarget の --at に HEAD/tag を認めない	relax	残件候補（各項目の完了は個別確認）	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5098
-SRCH-06	低／対象者限定	scope検索の既定2秒deadlineと並列数最大4	relax	残件候補（各項目の完了は個別確認）	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5141
+SRCH-06	低／対象者限定	scope 準備の開始後 2 秒の期限と最大 4 並列	relax	D-20261129-02 に従い内部値として維持	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5141
 ST03	低／対象者限定	.kio全体と信頼ファイルをowner-onlyに限定	keep	維持	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5194
 ST07	低／対象者限定	hash名で保存する論理tagにもWindows物理名制約を適用	relax	残件候補（各項目の完了は個別確認）	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5242
 ST08	低／対象者限定	Kio store・index内部のsingle-link/nofollow条件	keep	維持	/home/ttokunaga-ja/archive/mac-20261112/home/Documents/Codex/2026-10-22/kio-self-constraints/runs/A1/items.json:5290

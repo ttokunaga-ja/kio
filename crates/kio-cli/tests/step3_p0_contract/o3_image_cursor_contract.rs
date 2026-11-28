@@ -151,17 +151,6 @@ fn traces(trace: &Path) -> Vec<u8> {
     fs::read(trace).unwrap()
 }
 
-fn write_image_search_config(dir: &TempDir, search: &str) {
-    let path = dir.path().join(".kio/config.toml");
-    let mut doc = fs::read_to_string(&path)
-        .unwrap()
-        .parse::<toml_edit::DocumentMut>()
-        .unwrap();
-    let addition = search.parse::<toml_edit::DocumentMut>().unwrap();
-    doc["search"] = addition["search"].clone();
-    fs::write(path, doc.to_string()).unwrap();
-}
-
 fn index_figure_alias(dir: &TempDir) {
     kio(dir, &["index", "--online", "--json"])
         .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")
@@ -202,7 +191,6 @@ fn document_images() -> TempDir {
         .assert()
         .success();
     json_success_deterministic_embed(&dir, &["index"]);
-    write_image_search_config(&dir, "[search.diversify]\nstrategy = \"off\"\n");
     // Every SQLite connection is an immutable, short-lived observation, dropped
     // BEFORE any later CLI invocation. Do not call the parent's writable index_db.
     {
@@ -225,7 +213,7 @@ fn document_images() -> TempDir {
             "search",
             "cursorfigure",
             "--mode",
-            "vector",
+            "image",
             "--scope",
             ".",
             "--limit",
@@ -235,7 +223,7 @@ fn document_images() -> TempDir {
     assert_eq!(
         image_rows(&control).len(),
         3,
-        "existing-mode fixture prerequisite: {control}"
+        "image fixture prerequisite: {control}"
     );
     assert!(
         image_rows(&control)
@@ -275,30 +263,6 @@ fn o3_image_alias_cursor_pages_exact_final_stream_without_resend_or_ledger_write
     index_figure_alias(&dir);
     fs::copy(dir.path().join("renamed.pdf"), dir.path().join("copy.pdf")).unwrap();
     index_figure_alias(&dir);
-    let legacy = json_success_deterministic_embed(
-        &dir,
-        &[
-            "search",
-            "cursorfigure",
-            "--mode",
-            "vector",
-            "--scope",
-            ".",
-            "--all-history",
-            "--limit",
-            "100",
-        ],
-    );
-    let legacy_images = serde_json::json!({"results":image_rows(&legacy)});
-    let legacy_signatures = signatures(&legacy_images)
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-    // Current stream expands retained commit/path bindings, including repeated
-    // paths at distinct commits; the existing Vector control defines that unit.
-    assert!(
-        legacy_signatures.len() >= 9,
-        "all three paths need authentic history: {legacy}"
-    );
     let retained_bindings = {
         let db = support::immutable_sqlite(dir.path().join(".test-cache/kio/aggregator.sqlite"));
         let mut stmt=db.prepare("SELECT DISTINCT b.pointer_commit,b.path_at_commit FROM agg_bindings b JOIN agg_image_refs r ON r.scope_id=b.scope_id AND r.chunk_id=b.chunk_id WHERE b.selector_kind='all_history' AND b.path_at_commit IN ('figures.pdf','renamed.pdf','copy.pdf')").unwrap();
@@ -326,15 +290,10 @@ fn o3_image_alias_cursor_pages_exact_final_stream_without_resend_or_ledger_write
         &trace,
     );
     let expected = signatures(&full);
+    assert_eq!(expected.len(), 3 * retained_bindings.len());
     assert_eq!(
-        expected.iter().cloned().collect::<BTreeSet<_>>(),
-        legacy_signatures,
-        "Image follows existing chunk alias stream: {full}"
-    );
-    assert_eq!(
-        expected.len(),
-        legacy_signatures.len(),
-        "no duplicate output rows"
+        expected.iter().collect::<BTreeSet<_>>().len(),
+        expected.len()
     );
     for payload in full["results"]
         .as_array()
@@ -488,39 +447,6 @@ fn o3_image_alias_cursor_pages_exact_final_stream_without_resend_or_ledger_write
             .unwrap()
             .iter()
             .all(|row| row["evidence_pointer"]["path_at_commit"] == "copy.pdf")
-    );
-    // Same shared raw cap BEFORE aliases, not a one-document aggregation or post-alias cap.
-    write_image_search_config(&dir, "[search.diversify]\nmax_per_raw_hash = 1\n");
-    let capped = success(
-        &dir,
-        &[
-            "search",
-            "cursorfigure",
-            "--mode",
-            "image",
-            "--scope",
-            ".",
-            "--all-history",
-            "--limit",
-            "100",
-        ],
-        false,
-        &trace,
-    );
-    assert_eq!(
-        signatures(&capped).len(),
-        retained_bindings.len(),
-        "one semantic image expands its retained commit/path aliases: {capped}"
-    );
-    assert_eq!(
-        capped["results"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["payload_uri"].as_str().unwrap())
-            .collect::<BTreeSet<_>>()
-            .len(),
-        1
     );
 }
 
@@ -708,24 +634,6 @@ fn o3_image_purge_discards_saved_cursor_and_preserves_only_the_surviving_source(
         json_success_deterministic_embed(&dir, &["index", "--offline"]);
     }
     json_success_deterministic_embed(&dir, &["index"]);
-    let legacy = json_success_deterministic_embed(
-        &dir,
-        &[
-            "search",
-            "cursorfigure",
-            "--mode",
-            "vector",
-            "--scope",
-            ".",
-            "--limit",
-            "100",
-        ],
-    );
-    assert_eq!(
-        image_rows(&legacy).len(),
-        4,
-        "existing-mode purge survivor prerequisite: {legacy}"
-    );
     let trace = dir.path().join("image-purge.trace");
     let full = success(
         &dir,

@@ -332,7 +332,7 @@ mod tests {
         }
         std::fs::write(
             &device,
-            "[budget]\nmonthly_usd_cap = 1\n[search]\ndefault_mode = 'unused-invalid'\n",
+            "[budget]\nmonthly_usd_cap = 1\n[observability]\nretention_days = 0\n",
         )
         .unwrap();
         assert_eq!(

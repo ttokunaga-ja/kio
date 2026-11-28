@@ -58,57 +58,6 @@
       },
       "additionalProperties": false
     },
-    "search": {
-      "type": "object",
-      "properties": {
-        "default_mode": {
-          "type": "string",
-          "enum": ["auto", "text", "image", "vector", "hybrid"]
-        },
-        "related_images_min_area_ratio": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1
-        },
-        "fail_behavior": {
-          "type": "string",
-          "enum": ["fallback", "error", "warn"]
-        },
-        "rrf": {
-          "type": "object",
-          "properties": {
-            "k": { "type": "integer", "minimum": 1 },
-            "w_text": { "type": "number", "minimum": 0 },
-            "w_vector": { "type": "number", "minimum": 0 },
-            "candidate_depth": { "type": "integer", "minimum": 1 }
-          },
-          "additionalProperties": false
-        },
-        "diversify": {
-          "type": "object",
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "strategy": {
-              "type": "string",
-              "enum": ["mmr", "group_by_raw_hash", "off"]
-            },
-            "mmr_lambda": { "type": "number", "minimum": 0, "maximum": 1 },
-            "max_per_raw_hash": { "type": "integer", "minimum": 0 },
-            "mmr_depth": { "type": "integer", "minimum": 1 }
-          },
-          "additionalProperties": false
-        },
-        "multi_scope": {
-          "type": "object",
-          "properties": {
-            "parallelism": { "type": "integer", "minimum": 1, "maximum": 4 },
-            "per_scope_timeout_seconds": { "type": "integer", "minimum": 1 }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
     "budget": {
       "type": "object",
       "properties": {

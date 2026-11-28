@@ -632,8 +632,6 @@ pub(crate) struct SearchArgs {
     pub(crate) since: Option<String>,
     #[arg(long, value_name = "N", default_value_t = 20)]
     pub(crate) limit: u64,
-    #[arg(long, value_name = "N")]
-    pub(crate) offset: Option<u64>,
     #[arg(long, value_name = "TOKEN")]
     pub(crate) cursor: Option<String>,
     #[arg(long, conflicts_with = "offline")]
@@ -942,7 +940,6 @@ impl From<SearchArgs> for app::SearchArgs {
             include_deleted: value.include_deleted,
             since: value.since,
             limit: value.limit,
-            offset: value.offset,
             cursor: value.cursor,
             online: value.online,
             offline: value.offline,
@@ -1039,6 +1036,15 @@ mod tests {
     fn search_rejects_removed_mode_flags_and_conflicting_scope_selectors() {
         for removed in ["--text", "--vector", "--hybrid", "--no-vector"] {
             assert!(Cli::try_parse_from(["kio", "search", "q", removed]).is_err());
+        }
+        for offset in [&["--offset", "1"][..], &["--offset=1"][..]] {
+            let arguments = ["kio", "search", "q"]
+                .into_iter()
+                .chain(offset.iter().copied());
+            assert_eq!(
+                Cli::try_parse_from(arguments).unwrap_err().kind(),
+                clap::error::ErrorKind::UnknownArgument
+            );
         }
         assert!(Cli::try_parse_from(["kio", "search", "q", "--mode", "bogus"]).is_err());
         assert!(

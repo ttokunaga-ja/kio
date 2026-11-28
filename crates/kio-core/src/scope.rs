@@ -819,7 +819,7 @@ fn required_lock_integer(object: &Map<String, Value>, key: &str, field: &str) ->
 ///
 /// Wired keys (`allow_network`, `redact_logs`, `max_input_bytes`, the
 /// `markdownize.incremental` enabled/threshold/max_consecutive, and the whole
-/// `[search]` block) are NOT checked here — they change behavior, they are not
+/// `[observability]` block) are NOT checked here — they change behavior, they are not
 /// rejected.
 pub(crate) fn enforce_scope_config_semantics(config: &Value) -> Result<()> {
     enforce_config_semantics(config)?;
