@@ -265,6 +265,18 @@ pub fn configured_gemini_model_pin(settings: &AdapterRuntimeSettings) -> String 
         .unwrap_or_else(|| ADOPTED_MODEL_PIN.to_owned())
 }
 
+fn gemini_embedding_model_pin(
+    execution: AdoptedEmbeddingExecution,
+    configured_model: String,
+) -> String {
+    let _ = execution;
+    #[cfg(debug_assertions)]
+    if execution == AdoptedEmbeddingExecution::IncompatibleProfile {
+        return "gemini-embedding-2-test-incompatible".to_owned();
+    }
+    configured_model
+}
+
 #[must_use]
 pub fn adopted_embedding_profile() -> AdapterProfile {
     crate::gemini_embedding::gemini_embedding_profile(
@@ -1232,7 +1244,7 @@ pub fn embedding_adapter_for_with_control(
         #[cfg(debug_assertions)]
         EmbeddingExecution::Online(other) => Ok(Box::new(GeminiEmbeddingAdapter::new(
             MockAdoptedEmbeddingClient { execution: other },
-            configured_gemini_model_pin(&settings),
+            gemini_embedding_model_pin(other, configured_gemini_model_pin(&settings)),
             ADOPTED_DIMENSIONS,
         ))),
     }
@@ -1363,7 +1375,13 @@ pub fn declared_deterministic_embedding_profile() -> DeclaredEmbeddingProfile {
 pub fn declared_adopted_embedding_profile(
     execution: AdoptedEmbeddingExecution,
 ) -> DeclaredEmbeddingProfile {
-    declared_gemini_embedding_profile(execution, adopted_embedding_profile())
+    let model_pin = gemini_embedding_model_pin(execution, ADOPTED_MODEL_PIN.to_owned());
+    let adopted = crate::gemini_embedding::gemini_embedding_profile(
+        &model_pin,
+        ADOPTED_DIMENSIONS,
+        ProviderIdempotency::NotProvided,
+    );
+    declared_gemini_embedding_profile(execution, adopted)
 }
 
 fn declared_gemini_embedding_profile(
@@ -1371,15 +1389,6 @@ fn declared_gemini_embedding_profile(
     adopted: AdapterProfile,
 ) -> DeclaredEmbeddingProfile {
     match execution {
-        #[cfg(debug_assertions)]
-        AdoptedEmbeddingExecution::IncompatibleProfile => DeclaredEmbeddingProfile {
-            tool_id: "test_embedding_incompatible".to_owned(),
-            dimensions: ADOPTED_DIMENSIONS as u64,
-            distance: "cosine".to_owned(),
-            modality: "multimodal".to_owned(),
-            profile_hash: "sha256:cd6621891aa7ad8afc4fdff8aaf4b84f416b98b476aaed1b319ad45edf542613"
-                .to_owned(),
-        },
         #[cfg(debug_assertions)]
         AdoptedEmbeddingExecution::NonMultimodal => DeclaredEmbeddingProfile {
             tool_id: "test_text_embedding".to_owned(),
@@ -1600,8 +1609,8 @@ pub fn embedding_adapter_profile_with_control(
             ))
         }
         #[cfg(debug_assertions)]
-        EmbeddingExecution::Online(_) => Ok(crate::gemini_embedding::gemini_embedding_profile(
-            &configured_gemini_model_pin(settings),
+        EmbeddingExecution::Online(mode) => Ok(crate::gemini_embedding::gemini_embedding_profile(
+            &gemini_embedding_model_pin(mode, configured_gemini_model_pin(settings)),
             ADOPTED_DIMENSIONS,
             ProviderIdempotency::NotProvided,
         )),
@@ -2096,6 +2105,29 @@ mod tests {
         assert_eq!(declared.profile_hash, adopted.tool_profile_hash);
         assert_eq!(declared.modality, "multimodal");
         assert_eq!(declared.dimensions, 768);
+    }
+
+    #[test]
+    fn incompatible_embedding_mock_returns_its_declared_profile() {
+        let settings = Arc::new(AdapterRuntimeSettings::default());
+        let execution = EmbeddingExecution::Online(AdoptedEmbeddingExecution::IncompatibleProfile);
+        let declared = declared_embedding_profile_for(&settings, execution).unwrap();
+        let adopted = adopted_embedding_profile();
+        assert_eq!(declared.tool_id, adopted.adapter_id);
+        assert_ne!(declared.profile_hash, adopted.tool_profile_hash);
+
+        let completed = run_embedding_with_control(
+            settings,
+            execution,
+            vec![EmbeddingItem::text("a", "hello")],
+            EmbeddingInputType::MarkdownChunk,
+            None,
+            &ControlHandle::default(),
+        )
+        .unwrap()
+        .into_completed()
+        .unwrap();
+        assert_eq!(completed.embedding_profile_hash, declared.profile_hash);
     }
 
     #[test]

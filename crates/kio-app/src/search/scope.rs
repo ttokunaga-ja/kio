@@ -130,14 +130,6 @@ pub(crate) enum ScopeEmbedState {
 /// against Gemini's reports every one of its vectors as incompatible — the
 /// index is fine and the expectation is what is stale.
 ///
-/// The hash comes from the ADAPTER's own profile, not from
-/// [`declared_embedding_profile`]. The two differ on purpose for the
-/// `IncompatibleProfile` seam, which simulates a stale or foreign index by
-/// declaring a hash the adapter would never produce — reading the declared
-/// value here would make that seam agree with itself and report compatible.
-/// The adapter's profile is the honest answer to "what space do vectors
-/// written right now land in".
-///
 /// When nothing is active there is no space to be compatible WITH, so the
 /// online profile stays the answer; `resolve_vector_availability` has already
 /// declined on `endpoint_configured` before this can matter.

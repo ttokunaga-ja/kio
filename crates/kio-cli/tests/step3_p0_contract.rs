@@ -3578,9 +3578,12 @@ fn ct3_embed_003_cross_scope_incompatibility_falls_back_to_text_merge() {
     run_embed_path(&a, &data_home, "mock", &["init"]);
     run_embed_path(&b, &data_home, "mock", &["init"]);
     run_embed_path(&a, &data_home, "mock", &["ledger", "init"]);
+    run_embed_path(&a, &data_home, "mock", &["adapter", "external-send", "on"]);
     // a: compatible embeddings; b: incompatible embeddings.
-    run_embed_path(&a, &data_home, "mock", &["index"]);
-    run_embed_path(&b, &data_home, "incompatible_profile", &["index"]);
+    for (scope, mode) in [(&a, "mock"), (&b, "incompatible_profile")] {
+        let indexed = run_embed_path(scope, &data_home, mode, &["index", "--realtime"]);
+        assert!(indexed["embedding_tasks_executed"].as_u64().unwrap() > 0);
+    }
     let search = run_embed_path(
         &a,
         &data_home,
@@ -3589,7 +3592,7 @@ fn ct3_embed_003_cross_scope_incompatibility_falls_back_to_text_merge() {
     );
     assert_eq!(search["resolved_mode"], "text");
     assert_eq!(search["fallback"], true);
-    assert!(search["fallback_reason"].is_string());
+    assert_eq!(search["fallback_reason"], "embedding_profile_incompatible");
     // The cross-scope text merge still returns b's content.
     assert!(!search["results"].as_array().unwrap().is_empty());
 }
@@ -7019,10 +7022,7 @@ fn p2_init_restricts_kio_and_data_dir_to_owner() {
 #[test]
 fn p3_selected_plain_auth_requires_owner_private_file() {
     use std::os::unix::fs::PermissionsExt;
-    let temporary_root = fs::canonicalize(std::env::temp_dir()).unwrap();
-    let dir = tempfile::tempdir_in(temporary_root).unwrap();
-    fs::write(dir.path().join("a.txt"), "x").unwrap();
-    kio(&dir, &["init"]).assert().success();
+    let dir = canonical_tempdir();
 
     let tools_dir = dir.path().join(".test-config/kio");
     fs::create_dir_all(&tools_dir).unwrap();
@@ -7033,14 +7033,20 @@ fn p3_selected_plain_auth_requires_owner_private_file() {
     // A credential-bearing file cannot be read through the private trust
     // boundary while it is group/world-readable.
     fs::set_permissions(&tools, fs::Permissions::from_mode(0o644)).unwrap();
-    let error = json_failure(&dir, &["adapter", "external-send", "on"], 2);
-    assert_eq!(error["error_code"], "KIO-E-ADAPTER-TOOLS-PRIVATE-001");
+    let toggle = json_success(&dir, &["adapter", "external-send", "on"]);
+    assert_eq!(toggle["external_send"], "on");
+    assert_adapter_hold_reason(&dir, "markdown", "KIO-E-ADAPTER-TOOLS-PRIVATE-001");
 
     // A 0600 leaf below a 0700 parent remains valid.
     fs::set_permissions(&tools, fs::Permissions::from_mode(0o600)).unwrap();
-    kio(&dir, &["adapter", "external-send", "on"])
-        .assert()
-        .success();
+    let status = json_success(&dir, &["adapter", "status"]);
+    assert!(
+        status["adapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|adapter| { adapter["role"] == "markdown" && adapter["hold_reason"].is_null() })
+    );
 }
 
 /// P5: a concurrent `kio search` during repeated `repair rebuild-db` must
@@ -10197,24 +10203,32 @@ fn write_tools_toml(dir: &TempDir, body: &str) {
     fs::write(cfg.join("tools.toml"), body).unwrap();
 }
 
-/// docs14 Operation-specific prerequisites: malformed selected Markdown
-/// settings remain exit 2; local commands do not consume this dependency.
+fn assert_adapter_hold_reason(dir: &TempDir, role: &str, reason: &str) {
+    let status = json_success(dir, &["adapter", "status"]);
+    assert!(
+        status["adapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|adapter| { adapter["role"] == role && adapter["hold_reason"] == reason })
+    );
+}
+
+/// Malformed selected Markdown settings make that adapter unavailable.
 #[test]
-fn r13_2_cli_tools_toml_bogus_key_and_type_are_exit_2() {
-    let dir = indexed_scope();
+fn r13_2_cli_tools_toml_bogus_key_and_type_hold_adapter() {
+    let dir = canonical_tempdir();
     write_tools_toml(&dir, "[markdown]\ntotally_bogus_key = \"xyz\"\n");
-    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
+    assert_adapter_hold_reason(&dir, "markdown", "KIO-E-CONFIG-SCHEMA-001");
 
     write_tools_toml(&dir, "[markdown.x]\ncmd = 12345\n");
-    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
+    assert_adapter_hold_reason(&dir, "markdown", "KIO-E-CONFIG-SCHEMA-001");
 }
 
 /// CAND-038/039: executable targets unsupported by the built-in runtime fail closed.
 #[test]
 fn r13_2_cli_unsupported_documented_targets_are_rejected() {
-    let dir = indexed_scope();
+    let dir = canonical_tempdir();
     write_tools_toml(
         &dir,
         "[markdown.mistral_ocr_markdownize]\n\
@@ -10227,30 +10241,27 @@ fn r13_2_cli_unsupported_documented_targets_are_rejected() {
          [embedding.gemini_embedding_2]\n\
          auth = \"env:GEMINI_API_KEY\"\n",
     );
-    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
+    assert_adapter_hold_reason(&dir, "markdown", "KIO-E-CONFIG-SCHEMA-001");
 }
 
 /// CAND-038: a URL on an unknown/custom markdown target is never silently ignored.
 #[test]
 fn r13_2_cli_custom_url_is_rejected() {
-    let dir = indexed_scope();
+    let dir = canonical_tempdir();
     write_tools_toml(&dir, "[markdown.x]\nurl = \"plain:\"\n");
-    let err = json_failure(&dir, &["adapter", "external-send", "on"], 2);
-    assert_eq!(err["error_code"], "KIO-E-CONFIG-SCHEMA-001");
+    assert_adapter_hold_reason(&dir, "markdown", "KIO-E-CONFIG-SCHEMA-001");
 }
 
 /// Unsupported auth schemes fail at the configuration boundary rather than
 /// being accepted as a deferred adapter capability.
 #[test]
 fn r13_2_keychain_auth_is_a_schema_error() {
-    let dir = indexed_scope();
+    let dir = canonical_tempdir();
     write_tools_toml(
         &dir,
         "[embedding.gemini_embedding_2]\nauth = \"keychain:login\"\n",
     );
-    let error = json_failure(&dir, &["adapter", "external-send", "on"], 2);
-    assert_eq!(error["error_code"], "KIO-E-CONFIG-SCHEMA-001");
+    assert_adapter_hold_reason(&dir, "embedding", "KIO-E-CONFIG-SCHEMA-001");
 }
 
 // ---------------------------------------------------------------------------
