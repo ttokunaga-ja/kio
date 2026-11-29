@@ -19,15 +19,17 @@ pub struct EvidenceReuseReport {
     pub changed_paths: Vec<String>,
 }
 
-/// Files whose change affects neither the release archives built at the
-/// evidence commit nor the evaluator, fixtures, or acceptance workflows.
+/// Files that cannot affect the release archives or the production of receipts.
+/// The final verifier workflow and this module only consume existing evidence.
 const NEUTRAL_FILES: &[&str] = &[
     ".github/workflows/ci.yml",
+    ".github/workflows/v1-acceptance-verify.yml",
     ".gitignore",
     "AGENTS.md",
     "CONTRIBUTING.md",
     "README.md",
     "SECURITY.md",
+    "crates/kio-eval/src/acceptance_reuse.rs",
 ];
 
 /// Directories with the same property. `kio-ci` and `scripts/ci` also prepare
@@ -256,7 +258,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn documentation_ci_helpers_and_integration_tests_are_neutral() {
+    fn documentation_ci_helpers_integration_tests_and_final_verifier_are_neutral() {
         for path in [
             "docs/09-mvp-scope.md",
             "tasks/v1-plan.md",
@@ -268,6 +270,8 @@ mod tests {
             "crates/kio-core/tests/contract_vectors.rs",
             "crates/kio-process/tests/support/mod.rs",
             ".github/workflows/ci.yml",
+            ".github/workflows/v1-acceptance-verify.yml",
+            "crates/kio-eval/src/acceptance_reuse.rs",
             "README.md",
             "AGENTS.md",
             "CONTRIBUTING.md",
@@ -292,7 +296,8 @@ mod tests {
             "crates/kio-eval/tests/cli.rs",
             "crates/kio-eval/acceptance-fixtures/v1/office-public/a.docx",
             ".github/workflows/v1-acceptance.yml",
-            ".github/workflows/v1-acceptance-verify.yml",
+            ".github/workflows/v1-provider-acceptance.yml",
+            ".github/workflows/v1-local-acceptance.yml",
             ".github/workflows/draft-release.yml",
             "eval/README.md",
             "LICENSE.md",
@@ -414,6 +419,14 @@ mod tests {
             ("docs/a.md", "old\n"),
         ]);
         let verify = repository.commit(&[
+            (
+                ".github/workflows/v1-acceptance-verify.yml",
+                "collect evidence\n",
+            ),
+            (
+                "crates/kio-eval/src/acceptance_reuse.rs",
+                "// reuse policy\n",
+            ),
             ("docs/a.md", "new\n"),
             ("crates/kio-cli/tests/flaky.rs", "#[test]\nfn fixed() {}\n"),
         ]);
@@ -422,7 +435,12 @@ mod tests {
         assert_eq!(report.verify_sha, verify);
         assert_eq!(
             report.changed_paths,
-            ["crates/kio-cli/tests/flaky.rs", "docs/a.md"]
+            [
+                ".github/workflows/v1-acceptance-verify.yml",
+                "crates/kio-cli/tests/flaky.rs",
+                "crates/kio-eval/src/acceptance_reuse.rs",
+                "docs/a.md",
+            ]
         );
 
         let same = verify_evidence_reuse(&repository.path, &verify, &verify).unwrap();
