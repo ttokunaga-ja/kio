@@ -253,6 +253,7 @@ fn flate_01_compressed_cid_pdf_indexes_offline_with_enhancement_pending() {
     .unwrap();
     init(&dir);
     kio(&dir, &["index", "--yes"])
+        .env("KIO_TEST_MISTRAL_OCR", "mock")
         .arg("--json")
         .assert()
         .success();

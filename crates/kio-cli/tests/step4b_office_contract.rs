@@ -234,6 +234,7 @@ fn office_01_docx_offline_pages_searchable() {
     init(&dir);
 
     kio(&dir, &["index", "--yes"])
+        .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")
         .env(TEST_OFFICE_CONVERT_ENV, fixture.display().to_string())
         .arg("--json")
         .assert()
@@ -986,6 +987,7 @@ fn assert_renderer_drift(watch: bool, pagination_changed: bool) {
     kio(&dir, &["init"]).assert().success();
 
     kio(&dir, &["index", "--yes"])
+        .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")
         .env(TEST_OFFICE_CONVERT_ENV, fixture_a.display().to_string())
         .arg("--json")
         .assert()
