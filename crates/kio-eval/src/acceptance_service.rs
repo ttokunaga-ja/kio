@@ -176,15 +176,7 @@ fn run(
         &options.binary,
         &private,
         Some(&root),
-        &[
-            "watch",
-            "--root",
-            path_arg(&root)?,
-            "service",
-            "install",
-            "--reconcile-interval-seconds",
-            "1",
-        ],
+        &["watch", "--root", path_arg(&root)?, "service", "install"],
     )?;
     let id = install
         .get("service_id")
@@ -202,6 +194,7 @@ fn run(
         false,
         "stopped",
     )?;
+    // Vary the hidden interval only to exercise the definition-conflict path.
     let conflict = cli(
         deadline,
         &options.binary,
@@ -223,15 +216,7 @@ fn run(
         &options.binary,
         &private,
         Some(&root),
-        &[
-            "watch",
-            "--root",
-            path_arg(&root)?,
-            "service",
-            "install",
-            "--reconcile-interval-seconds",
-            "1",
-        ],
+        &["watch", "--root", path_arg(&root)?, "service", "install"],
     )?;
     check_unchanged_install(&repeated, &id)?;
     assert_status(

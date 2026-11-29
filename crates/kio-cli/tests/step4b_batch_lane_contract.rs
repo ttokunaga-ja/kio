@@ -598,3 +598,38 @@ fn b5_inflight_only_resume_exits_retryable() {
         assert_eq!(state_value, 1);
     }
 }
+
+#[test]
+fn resume_without_credential_holds_auth_before_ledger_admission() {
+    let dir = canonical_tempdir();
+    fs::write(dir.path().join("scan.pdf"), scanned_pdf_bytes()).unwrap();
+    init(&dir);
+    kio(&dir, &["adapter", "external-send", "on"])
+        .env("MISTRAL_API_KEY", "KIO_SYNTHETIC_TEST_KEY")
+        .assert()
+        .success();
+    kio(&dir, &["index", "--yes"])
+        .env("MISTRAL_API_KEY", "KIO_SYNTHETIC_TEST_KEY")
+        .env("KIO_TEST_MISTRAL_OCR", "mock")
+        .assert()
+        .success();
+    assert_eq!(
+        scanned_markdownize_task(&json_success(&dir, &["status"]))["status"],
+        "pending"
+    );
+
+    kio(&dir, &["batch", "resume"]).assert().code(5);
+
+    let task = scanned_markdownize_task(&json_success(&dir, &["status"]));
+    assert_eq!(task["status"], "paused", "{task}");
+    assert_eq!(task["hold_reason"], "auth", "{task}");
+    let conn = support::immutable_sqlite(ledger_path(&dir));
+    let counts: (i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM batch_requests), (SELECT COUNT(*) FROM cost_ledger)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (0, 0));
+}

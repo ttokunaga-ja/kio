@@ -309,8 +309,7 @@ pub(crate) fn execute_pending_tasks(
     if recover_pending_online_promotion(repo)? {
         finish_pending_online_promotion(ctx, repo)?;
     }
-    // Select one Markdownize route. Offline blocks the external paid route,
-    // while the selected loopback route still requires its current approval.
+    // Select one Markdownize route. Offline blocks both network transports.
     let mut promoted = false;
     if crate::index::pipeline::optional_role_planning_ready(adapter_settings, "markdown")? {
         if active_local_ocr_execution_with_control(adapter_settings, repo.control()).is_some() {

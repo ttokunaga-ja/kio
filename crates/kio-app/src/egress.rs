@@ -312,7 +312,10 @@ pub(crate) fn network_allowed(
     repo: &Repository,
     args: &IndexArgs,
 ) -> Result<bool> {
-    if args.offline {
+    if args.offline
+        || (!external_send::online_markdown_configured(adapter_settings, repo.control())
+            && active_local_ocr_execution_with_control(adapter_settings, repo.control()).is_none())
+    {
         return Ok(false);
     }
     persistent_network_allowed(adapter_settings, repo)

@@ -3,7 +3,7 @@
 //! This is deliberately a bounded TLS loopback proof, rather than a provider
 //! acceptance substitute.  Each operation starts the supplied release CLI in
 //! a fresh process, and the loopback peers record HTTP request bodies so a
-//! failed trust or grant check cannot be mistaken for a harmless client error.
+//! failed trust or external-send check cannot be mistaken for a harmless client error.
 
 use std::{
     fs,
@@ -86,6 +86,10 @@ pub fn run_a04(options: &LocalTrustOptions) -> Result<AcceptanceReceipt, Accepta
             "--yes",
         ],
     )?;
+
+    configure(&private, peer_a.url())?;
+    failed_without_body(&options.binary, &private, &scope, &peer_a, "default OFF")?;
+    configure(&private, peer_b.url())?;
 
     // Enable HTTPS sends before testing the authenticated peer boundary.
     json_ok(
@@ -251,7 +255,7 @@ fn configure(private: &Path, endpoint: &str) -> Result<(), AcceptanceError> {
 }
 
 /// For the untrusted certificate case, prove the product attempted TLS rather
-/// than merely rejecting a missing grant before it selected the local client.
+/// than stopping at the external-send check before selecting the local client.
 fn failed_after_tls_without_body(
     binary: &Path,
     private: &Path,
@@ -271,8 +275,7 @@ fn failed_after_tls_without_body(
     Ok(())
 }
 
-/// Grant and revocation checks are expected to reject before connecting; their
-/// evidence is the stronger body non-disclosure condition, not a handshake.
+/// Check body non-disclosure when sending is disabled or trust is revoked.
 fn failed_without_body(
     binary: &Path,
     private: &Path,
@@ -490,7 +493,7 @@ fn handle_connection(
     // The listener accepts in nonblocking mode so its owner can observe the
     // shutdown flag. Accepted sockets inherit that mode on the platforms this
     // evaluator supports. Rustls then sees `WouldBlock` before it can complete
-    // the client handshake, which made an approved peer look like a network
+    // the client handshake, which made a trusted peer look like a network
     // failure. Each connection has its own bounded read/write deadlines, so it
     // can safely switch back to blocking mode before driving the TLS stream.
     let _ = stream.set_nonblocking(false);

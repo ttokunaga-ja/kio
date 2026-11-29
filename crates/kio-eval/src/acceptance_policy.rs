@@ -1,7 +1,7 @@
 //! A04 native policy acceptance for a supplied release binary.
 //!
 //! It has no mock adapter, credential, or provider control. It proves only
-//! offline policy and device-grant state transitions.
+//! offline policy and device-wide external-send state transitions.
 
 use std::{
     fs::{self, File},

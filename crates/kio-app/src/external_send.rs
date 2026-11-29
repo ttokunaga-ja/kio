@@ -61,10 +61,9 @@ fn configured_profile(
                 repo.control(),
             ) {
                 Some(execution) => kio_adapter::local_ocr_markdownize::profile_for(execution),
-                None if online_markdown_configured(adapter_settings, repo.control()) => {
-                    crate::index::pipeline::online_markdownize_profile()
-                }
-                None => return Ok(None),
+                // Existing tasks still select the built-in recipient without a
+                // credential declaration. Dispatch reports the auth hold.
+                None => crate::index::pipeline::online_markdownize_profile(),
             };
             (profile.adapter_id, profile.tool_profile_hash)
         }
@@ -88,7 +87,10 @@ fn configured_profile(
     Ok(Some((tool_id, profile)))
 }
 
-fn online_markdown_configured(settings: &AdapterRuntimeSettings, control: &ControlHandle) -> bool {
+pub(crate) fn online_markdown_configured(
+    settings: &AdapterRuntimeSettings,
+    control: &ControlHandle,
+) -> bool {
     #[cfg(debug_assertions)]
     if control.debug().adapters.mistral_ocr.known().is_some()
         || control.debug().adapters.mistral_batch.known().is_some()
@@ -321,7 +323,10 @@ pub(crate) fn confirm_secrets(
     let Some((configured, profile)) = configured_profile(ctx.settings, &repo, role)? else {
         return Err(denied("recipient is not configured"));
     };
-    if configured != tool {
+    if configured != tool
+        || (tool == "mistral_ocr_markdownize"
+            && !online_markdown_configured(ctx.settings, repo.control()))
+    {
         return Err(denied("recipient is not configured"));
     }
     let Some(recipient) = identity(ctx.settings, &repo, role, tool, &profile)? else {
@@ -531,6 +536,19 @@ mod tests {
         let b = init(&scope_b);
         assert!(can_send(&a));
         assert!(can_send(&b));
+        // Queued built-in OCR must reach credential admission even when its
+        // device credential declaration has disappeared.
+        let without_declaration = Arc::new(AdapterRuntimeSettings::with_control(control.clone()));
+        assert!(
+            allowed(
+                &without_declaration,
+                &a,
+                AdapterRole::Markdown,
+                &tool,
+                &profile
+            )
+            .unwrap()
+        );
         assert!(!can_send_secrets(&a));
         assert!(!can_send_secrets(&b));
         crate::execute(

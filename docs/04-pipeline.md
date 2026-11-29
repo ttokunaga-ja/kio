@@ -845,6 +845,10 @@ canonical lowercase UUID の完全な組だけを許可する。これらの不�
 
 ## 5.2 状態遷移
 
+外部送信が許可された既存の online Markdownize タスクを `kio batch resume` で再開するとき、
+新規送信に必要な端末の資格情報がなければ、台帳に新規リクエストや課金を記録せず
+`hold_reason=auth` で保留し、終了コード 5 を返す。資格情報を設定した後は同じコマンドで再開できる。
+
 ```text
 pending → skipped                           current policy/capability による除外。理由必須
 pending → running → done                     全 unit done
