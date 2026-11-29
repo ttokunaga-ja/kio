@@ -13,9 +13,9 @@
 | CP0 | F4（正式な受入） | `v1-acceptance-verify.yml` の成功（run 46146328760、候補 `18eead30`） | 完了（2026-11-28） |
 | CP1 | F4 後の第 1 段 | 4 単位を main に統合し、ローカル検証と通常 CI が成功（`e054b23a`、run 46160708726） | 完了（2026-11-29） |
 | CP2 | 第 2 段：回復の自動化と不安定なテスト | P2 の 3 単位を統合し、ローカル検証と通常 CI が成功（`8beac538`、run 46179018084） | 完了（2026-11-29） |
-| CP3 | 受入の再確認 | 両ホストへ再配置し、native と local の受入が新しい手順で成功 | 未着手 |
+| CP3 | 受入の再確認 | 両ホストへ再配置し、native と local の受入が新しい手順で成功 | 進行中（候補 `868f7244`） |
 | CP4 | 運用の残件 | P4 の各項目が完了、または保留の理由を記録 | 未着手 |
-| CP5 | 利用者の判断と実装 | P5 の決定（D-20261129-01）を実装し、ローカル検証と通常 CI が成功 | 進行中 |
+| CP5 | 利用者の判断と実装 | P5 の決定（D-20261129-01・02）を実装し、ローカル検証と通常 CI が成功（`868f7244`、run 46217012131） | 完了（2026-11-29） |
 | CP6 | v1 後の機能 | P6 の各項目の仕様の確定と実装 | 未着手 |
 
 ## 2. タスク一覧と概算
@@ -36,8 +36,8 @@
 
 | ID | 内容 | 担当 | 人日 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
-| T3-1 | 候補の SHA を決め、両ホストへ helper と manifest を再配置する（第 1 段で固定ファイルが変わった） | Codex＋統括 | 0.5 | CP2 | 未着手 |
-| T3-2 | native と local の受入を回し、EG2 の前段化・固定コード・attempt 付き artifact を実機で確かめる（無料） | 統括 | 1 | T3-1 | 未着手 |
+| T3-1 | 候補の SHA を決め、両ホストへ helper と manifest を再配置する（第 1 段で固定ファイルが変わった） | Codex＋統括 | 0.5 | CP2 | 完了（manifest `6cba65b3`、4070 で OCR 起動を確認） |
+| T3-2 | native と local の受入を回し、EG2 の前段化・固定コード・attempt 付き artifact を実機で確かめる（無料） | 統括 | 1 | T3-1 | 進行中（native run 46223868495） |
 | T3-3 | provider の受入（有料、各 provider USD 0.30） | 統括 | 0.5 | T3-2・利用者の承認 | 要判断 |
 
 - 人日の合計：2（T3-3 を含む）。暦日（直列）：2 日。
@@ -69,7 +69,7 @@
 | T5-5 | 検索の調整値を内部化し、`--offset` を削除 | Codex `post-search` | 1.5 | 統合済み |
 | T5-6 | レーンを Batch 既定と `--realtime` だけにし、警告率・soft-stop・`--override-budget` を削除 | Codex `post-budget` | 2 | 統合済み |
 | T5-7 | Adapter の固定値設定、chunking・Markdownize のしきい値、watch の秒数、EG2 のモデル名を簡素化 | Codex `post-config` | 2 | 統合済み |
-| T5-8 | 統合（共有ファイルの競合解消）、サンドボックス外のテスト、ローカル検証、CI | 統括 | 2 | 進行中（`post-integrate`・`post-integrate2` で統合後の失敗を修正。ローカル検証は成功、`868f7244` の CI run 46217012131 待ち） |
+| T5-8 | 統合（共有ファイルの競合解消）、サンドボックス外のテスト、ローカル検証、CI | 統括 | 2 | 完了（`post-integrate`・`post-integrate2` で統合後の失敗を修正。`868f7244`、CI run 46217012131） |
 
 - 人日の合計：17。暦日（並列）：T5-1 → T5-8 の 7 日。T5-3・T5-5〜7 は T5-1 と並べる。
 - GitHub 設定（T5-4）：2026-11-29 に Environment `v1-provider-ledger-authority` と ruleset `v1-provider-ledger-creation-update-restriction` を削除し、利用者が専用 App を削除した。ruleset `v1-provider-ledger-immutable-history` は残す。
