@@ -6895,7 +6895,10 @@ fn p1_batch_resume_rejects_out_of_scope_task_input_path() {
         fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello world content"])).unwrap();
         kio(&dir, &["init"]).assert().success();
         // Records the online opt-in and enqueues legitimate tasks.
-        json_success(&dir, &["index"]);
+        kio(&dir, &["index"])
+            .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")
+            .assert()
+            .success();
         let online_output_ref = first_online_output_ref(&json_success(&dir, &["status"]));
         // Append a pending online markdownize task escaping the scope.
         let tasks = dir.path().join(".kio/tasks.jsonl");
@@ -8294,8 +8297,9 @@ fn r13_3_unwritable_log_path_does_not_fail_the_search() {
 // non-billable posture plus the shared vector/image behavior.
 // ---------------------------------------------------------------------------
 
-fn json_success_deterministic_embed(dir: &TempDir, args: &[&str]) -> Value {
-    let output = kio(dir, args)
+fn kio_deterministic_embed(dir: &TempDir, args: &[&str]) -> Command {
+    let mut command = kio(dir, args);
+    command
         .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")
         .env(
             "KIO_TEST_TASK_EMBED_TRACE",
@@ -8304,7 +8308,12 @@ fn json_success_deterministic_embed(dir: &TempDir, args: &[&str]) -> Value {
         .env(
             "KIO_TEST_QUERY_EMBED_TRACE",
             dir.path().join(".test-data/free-query.trace"),
-        )
+        );
+    command
+}
+
+fn json_success_deterministic_embed(dir: &TempDir, args: &[&str]) -> Value {
+    let output = kio_deterministic_embed(dir, args)
         .arg("--json")
         .assert()
         .success()
@@ -8682,7 +8691,10 @@ fn indexed_scope_deterministic_embed_with_figure_pages(pages: &[&str]) -> TempDi
     // Billed mock OCR needs the explicitly initialized device ledger;
     // free deterministic embedding uses separate local execution state (04 §5.4).
     initialize_paid_ledger(&dir);
-    json_success_deterministic_embed(&dir, &["index"]);
+    kio_deterministic_embed(&dir, &["index"])
+        .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
+        .assert()
+        .success();
     approve_markdownize(&dir, "mock_link_image");
     kio(&dir, &["batch", "resume"])
         .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")
@@ -9449,7 +9461,11 @@ fn text_only_external_send_skips_image_task_then_local_profile_replans_it() {
     approve_markdownize(&dir, "mock");
     approve_embed(&dir, "mock");
     approve_markdownize(&dir, "mock_link_image");
-    json_success_embed(&dir, "mock", &["index"]);
+    kio(&dir, &["index"])
+        .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
+        .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
+        .assert()
+        .success();
     kio(&dir, &["batch", "resume"])
         .env(TEST_ADOPTED_EMBEDDING_ENV, "mock")
         .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
@@ -9696,7 +9712,10 @@ fn v6_the_pointer_is_the_lowest_chunk_hash_citing_the_image() {
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
     approve_markdownize(&dir, "mock_link_image");
-    json_success_deterministic_embed(&dir, &["index"]);
+    kio_deterministic_embed(&dir, &["index"])
+        .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
+        .assert()
+        .success();
     kio(&dir, &["batch", "resume"])
         .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")
         .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
@@ -13278,7 +13297,10 @@ fn o2_golden_image_scope(filename: &str, source: &[u8], needs_ocr: bool) -> Temp
     if needs_ocr {
         // GIF is not native ingest. Its exact caller-bound source bytes become
         // owned Image CAS through the existing mock OCR source-retention path.
-        json_success_deterministic_embed(&dir, &["index", "--offline"]);
+        kio_deterministic_embed(&dir, &["index", "--offline"])
+            .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")
+            .assert()
+            .success();
         approve_markdownize(&dir, "mock");
         kio(&dir, &["batch", "resume"])
             .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")

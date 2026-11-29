@@ -626,7 +626,11 @@ fn s3e_a_unit_that_fails_the_v1_acceptance_check_is_refused_not_frozen() {
 fn s3e_an_undeclared_local_backend_leaves_the_online_route_alone() {
     let dir = scanned_pdf_fixture();
     json_success(&dir, &["init"], &[]);
-    json_success(&dir, &["index", "--offline"], &[]);
+    json_success(
+        &dir,
+        &["index", "--offline"],
+        &[("KIO_TEST_MISTRAL_OCR", "mock")],
+    );
 
     let tasks = tasks(&dir);
     let scan = tasks

@@ -268,7 +268,10 @@ fn ct4_purge_active_barrier_blocks_index_and_leaves_no_raw_or_temp() {
     json_success(&dir, &["init"]);
     json_success(&dir, &["ledger", "init"]);
     json_success(&dir, &["adapter", "external-send", "on"]);
-    json_success(&dir, &["index", "--yes"]);
+    kio(&dir, &["index", "--yes"])
+        .env("KIO_TEST_MISTRAL_OCR", "mock")
+        .assert()
+        .success();
     let raw_hash = current_raw(&dir, "doc.pdf");
     fs::remove_file(dir.path().join("doc.pdf")).unwrap();
     let stdout = kio(
