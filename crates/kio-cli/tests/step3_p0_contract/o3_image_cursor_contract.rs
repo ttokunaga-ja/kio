@@ -182,7 +182,10 @@ fn document_images() -> TempDir {
     .unwrap();
     kio(&dir, &["init"]).assert().success();
     initialize_paid_ledger(&dir);
-    json_success_deterministic_embed(&dir, &["index"]);
+    kio_deterministic_embed(&dir, &["index"])
+        .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock_link_image")
+        .assert()
+        .success();
     approve_markdownize(&dir, "mock_link_image");
     kio(&dir, &["batch", "resume"])
         .env(TEST_DETERMINISTIC_EMBEDDING_ENV, "scale-v3")

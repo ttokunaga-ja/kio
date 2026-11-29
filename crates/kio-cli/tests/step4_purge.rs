@@ -325,7 +325,10 @@ fn embedded_image_fixture() -> EmbeddedImageFixture {
     json_success_with_env(
         &dir,
         &["index", "--yes"],
-        &[("KIO_TEST_GEMINI_EMBED", "mock")],
+        &[
+            ("KIO_TEST_GEMINI_EMBED", "mock"),
+            ("KIO_TEST_MISTRAL_OCR", "mock_link_image"),
+        ],
     );
     json_success_with_env(
         &dir,
@@ -1145,7 +1148,7 @@ fn ct4_purge_deletes_the_image_vector_of_a_locally_embedded_document() {
         ("KIO_EVAL_DETERMINISTIC_EMBED", "scale-v3"),
         ("KIO_TEST_MISTRAL_OCR", "mock_link_image"),
     ];
-    json_success_with_env(&dir, &["index", "--yes"], &local);
+    json_success_with_env(&dir, &["index", "--yes"], &both);
     json_success_with_env(&dir, &["batch", "resume"], &both);
     // The image-embedding pass runs on the next index, once the normalized body
     // (and therefore the image reference it cites) exists.

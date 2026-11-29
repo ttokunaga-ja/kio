@@ -196,7 +196,7 @@ fn ct4_promotion_done_batch_updates_provenance_search_and_is_idempotent() {
         fake_pdf(&["promotion fixture beta"]),
     )
     .unwrap();
-    json_success(&dir, &["index", "--yes"], None);
+    json_success(&dir, &["index", "--yes"], Some("mock"));
     let baseline_head = head(&dir);
 
     json_success(&dir, &["batch", "resume"], Some("mock"));
@@ -321,7 +321,7 @@ fn ct4_bbox_006_ocr_from_scratch_promotes_scanned_pdf_and_image() {
     )
     .unwrap();
 
-    json_success(&dir, &["index", "--yes"], None);
+    json_success(&dir, &["index", "--yes"], Some("mock"));
     let baseline_head = head(&dir);
     json_success(&dir, &["batch", "resume"], Some("mock"));
     let promoted_head = head(&dir);
@@ -418,7 +418,7 @@ fn ct4_promotion_partial_and_stale_outputs_never_advance_head() {
         fake_pdf(&["promotion partial one", "promotion partial two"]),
     )
     .unwrap();
-    json_success(&partial, &["index", "--yes"], None);
+    json_success(&partial, &["index", "--yes"], Some("mock"));
     let partial_head = head(&partial);
     let output = kio(&partial, &["batch", "resume"], Some("partial"))
         .assert()
@@ -443,7 +443,7 @@ fn ct4_promotion_partial_and_stale_outputs_never_advance_head() {
         fake_pdf(&["promotion stale old"]),
     )
     .unwrap();
-    json_success(&stale, &["index", "--yes"], None);
+    json_success(&stale, &["index", "--yes"], Some("mock"));
     let stale_head = head(&stale);
     fs::write(
         stale.path().join("stale.pdf"),
@@ -474,7 +474,7 @@ fn ct4_promotion_004_fault_before_head_preserves_old_live_tool_lock_and_retries_
         fake_pdf(&["promotion before head fault"]),
     )
     .unwrap();
-    json_success(&dir, &["index", "--yes"], None);
+    json_success(&dir, &["index", "--yes"], Some("mock"));
     let baseline_head = head(&dir);
     let baseline_tool_lock = fs::read(dir.path().join(".kio/tool-lock.json")).unwrap();
 
@@ -518,7 +518,7 @@ fn ct4_promotion_004_after_head_and_after_index_swap_faults_converge() {
         fake_pdf(&["promotion after head fault"]),
     )
     .unwrap();
-    json_success(&after_head, &["index", "--yes"], None);
+    json_success(&after_head, &["index", "--yes"], Some("mock"));
     let baseline_head = head(&after_head);
 
     faulted_batch(&after_head, "after_head");
@@ -570,7 +570,7 @@ fn ct4_promotion_004_after_head_and_after_index_swap_faults_converge() {
         fake_pdf(&["promotion after index swap fault"]),
     )
     .unwrap();
-    json_success(&after_swap, &["index", "--yes"], None);
+    json_success(&after_swap, &["index", "--yes"], Some("mock"));
     let baseline_head = head(&after_swap);
 
     faulted_batch(&after_swap, "after_index_swap");

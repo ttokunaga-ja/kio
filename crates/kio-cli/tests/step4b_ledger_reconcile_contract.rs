@@ -61,11 +61,9 @@ fn json_success(dir: &TempDir, args: &[&str]) -> Value {
     serde_json::from_slice(&stdout).unwrap()
 }
 
-/// Like [`json_success`] but for a `batch resume` under the Mistral OCR mock
-/// send seam (`step4_promotion.rs`'s established pattern: `Some("mock")`
-/// triggers a synthetic online markdownize response instead of a real
-/// network call — `kio-adapter/src/catalog.rs`'s `TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV`).
-fn json_success_mock_send(dir: &TempDir, args: &[&str]) -> Value {
+/// Configure the Mistral OCR mock when indexing a paid task or driving it
+/// with `batch resume`. Execution returns a synthetic response.
+fn json_success_mock_ocr(dir: &TempDir, args: &[&str]) -> Value {
     let stdout = kio(dir, args)
         .env("KIO_TEST_MISTRAL_OCR", "mock")
         .arg("--json")
@@ -77,7 +75,7 @@ fn json_success_mock_send(dir: &TempDir, args: &[&str]) -> Value {
     serde_json::from_slice(&stdout).unwrap()
 }
 
-/// Like [`json_success_mock_send`] but asserts process FAILURE and returns
+/// Like [`json_success_mock_ocr`] but asserts process FAILURE and returns
 /// the parsed stderr JSON error envelope.
 fn json_failure_mock_send(dir: &TempDir, args: &[&str]) -> (i32, Value) {
     let output = kio(dir, args)
@@ -310,9 +308,9 @@ fn qa14_restore_detection_gates_new_submissions() {
     // Send #1: the ledger gets its first row and the authority-bound checkpoint
     // advances for the first time.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["alpha"])).unwrap();
-    json_success(&dir, &["index", "--yes"]);
+    json_success_mock_ocr(&dir, &["index", "--yes"]);
     json_success(&dir, &["adapter", "external-send", "on"]);
-    json_success_mock_send(&dir, &["batch", "resume"]);
+    json_success_mock_ocr(&dir, &["batch", "resume"]);
 
     let ledger = ledger_path(&dir);
     let snapshot = dir.path().join("cost-ledger.sqlite.snapshot");
@@ -321,16 +319,16 @@ fn qa14_restore_detection_gates_new_submissions() {
     // Send #2: the ledger advances further — the checkpoint is now PAST the
     // point the snapshot captured.
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["beta"])).unwrap();
-    json_success(&dir, &["index", "--yes"]);
+    json_success_mock_ocr(&dir, &["index", "--yes"]);
     json_success(&dir, &["adapter", "external-send", "on"]);
-    json_success_mock_send(&dir, &["batch", "resume"]);
+    json_success_mock_ocr(&dir, &["batch", "resume"]);
 
     // A third file's task is enqueued BEFORE the restore, so the restore
     // itself cannot be blamed for whether `index --approve`'s own local
     // processing does or does not touch the ledger — only the SEND
     // (`batch resume`, below) is under test.
     fs::write(dir.path().join("c.pdf"), fake_pdf(&["gamma"])).unwrap();
-    json_success(&dir, &["index", "--yes"]);
+    json_success_mock_ocr(&dir, &["index", "--yes"]);
     json_success(&dir, &["adapter", "external-send", "on"]);
 
     let checkpoint_path = ledger.with_file_name("cost-ledger.sqlite.checkpoint.json");
@@ -391,17 +389,17 @@ fn qa14_sequence_gap_preserves_local_status_as_unknown_without_mutating_lifecycl
     let dir = canonical_tempdir();
     init(&dir);
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["alpha"])).unwrap();
-    json_success(&dir, &["index", "--yes"]);
+    json_success_mock_ocr(&dir, &["index", "--yes"]);
     json_success(&dir, &["adapter", "external-send", "on"]);
-    json_success_mock_send(&dir, &["batch", "resume"]);
+    json_success_mock_ocr(&dir, &["batch", "resume"]);
 
     let ledger = ledger_path(&dir);
     let snapshot = dir.path().join("cost-ledger.sqlite.snapshot");
     snapshot_ledger(&ledger, &snapshot);
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["beta"])).unwrap();
-    json_success(&dir, &["index", "--yes"]);
+    json_success_mock_ocr(&dir, &["index", "--yes"]);
     json_success(&dir, &["adapter", "external-send", "on"]);
-    json_success_mock_send(&dir, &["batch", "resume"]);
+    json_success_mock_ocr(&dir, &["batch", "resume"]);
     restore_ledger(&ledger, &snapshot);
     let checkpoint_path = ledger.with_file_name("cost-ledger.sqlite.checkpoint.json");
     let checkpoint_before_status = fs::read(&checkpoint_path).unwrap();
