@@ -26,9 +26,9 @@ on:
 
 # This workflow only reads prior immutable Actions evidence and writes a new
 # verifier artifact. It makes no provider request, scheduler registration, or
-# release change. It runs at the dispatched main commit; receipts bound to an
-# earlier evidence commit are accepted only when `acceptance verify-reuse`
-# proves the net diff touches evidence-neutral paths alone.
+# release change. The verifier and reuse policy come from the dispatched main
+# commit. Receipts bound to an earlier evidence commit are accepted only when
+# `acceptance verify-reuse` proves the net diff touches evidence-neutral paths alone.
 permissions:
   actions: read
   contents: read
@@ -91,21 +91,19 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.candidate_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Confirm the verifier builds from the requested candidate
-        env:
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      - name: Confirm the verifier builds from the dispatched main commit
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=no)"
 
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
 
-      - name: Build the candidate-owned final verifier
+      - name: Build the final verifier from dispatched main
         run: cargo +1.98.0 build -p kio-eval --bin kio-eval --locked
 
       - name: Prove the evidence commit remains valid at the dispatched main commit
@@ -195,48 +193,46 @@ jobs:
           select_artifacts() {
             local label="$1"
             local run_id="$2"
-            local matched=0 os_seen='' os
-            local rows
+            local rows pattern required_count source_attempt source_path source_workflow_sha256
+            local artifact_id artifact_name expired artifact_bytes os subcase attempt
             local source_report="$KIO_V1_VERIFY_REPORTS/${label}-run.json"
             test -f "$source_report"
-            local source_attempt source_path source_workflow_sha256
             source_attempt="$(jq -er '.run_attempt' "$source_report")"
             source_path="$(jq -er '.path' "$source_report")"
             source_workflow_sha256="$(jq -er '.workflow_sha256' "$source_report")"
             test "$(jq -er '.id' "$source_report")" = "$run_id"
             [[ "$source_attempt" =~ ^[1-9][0-9]*$ ]]
             [[ "$source_workflow_sha256" =~ ^[0-9a-f]{64}$ ]]
-            rows="$(gh api --paginate \
-              "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
-              --jq '.artifacts[] | [.id, .name, (.expired | tostring), .size_in_bytes] | @tsv')"
-            while IFS=$'\t' read -r artifact_id artifact_name expired artifact_bytes; do
-              test -n "$artifact_id" || continue
+            case "$label" in
+              native)
+                pattern="^kio-v1-native-(?<os>linux|macos|windows)-${CANDIDATE_SHA}$"
+                required_count=3 ;;
+              provider)
+                pattern="^v1-provider-a08-[A-Za-z0-9][A-Za-z0-9._-]{0,95}-(?<subcase>gemini|mistral)-(?<os>linux|macos|windows)-${run_id}-(?<attempt>[1-9][0-9]*)$"
+                required_count=6 ;;
+              local)
+                pattern="^kio-v1-local-${CANDIDATE_SHA}-(?<os>linux|macos|windows)-attempt-(?<attempt>[1-9][0-9]*)$"
+                required_count=3 ;;
+              *) exit 1 ;;
+            esac
+            # A failed-job rerun can leave successful cells in earlier attempts.
+            # Native artifacts have no attempt suffix and still bind the latest attempt.
+            rows="$(gh api --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" |
+              jq -r --arg pattern "$pattern" --arg label "$label" \
+                --argjson source_attempt "$source_attempt" --argjson required_count "$required_count" '
+                [.[].artifacts[] | . + (.name | capture($pattern)) |
+                  .attempt = (.attempt | if . == null then $source_attempt else tonumber end) |
+                  .subcase //= (if $label == "local" then "authenticated_local" else "-" end) |
+                  select(.attempt <= $source_attempt)]
+                | group_by([.os, .subcase])
+                | map((map(.attempt) | max) as $latest | map(select(.attempt == $latest)) |
+                      if length == 1 then .[0] else error("duplicate \($label) evidence artifact") end)
+                | if length == $required_count then .[] else error("incomplete \($label) evidence matrix") end
+                | [.id, .name, (.expired | tostring), .size_in_bytes, .os, .subcase, .attempt] | @tsv
+              ')"
+            while IFS=$'\t' read -r artifact_id artifact_name expired artifact_bytes os subcase attempt; do
               [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]]
-              case "$label" in
-                native)
-                  if [[ "$artifact_name" =~ ^kio-v1-native-(linux|macos|windows)-${CANDIDATE_SHA}$ ]]; then
-                    os="${BASH_REMATCH[1]}"
-                    case " $os_seen " in *" $os "*)
-                      echo "duplicate native evidence artifact for $os" >&2; exit 1 ;;
-                    esac
-                    os_seen="$os_seen $os"
-                  else
-                    continue
-                  fi
-                  ;;
-                provider)
-                  [[ "$artifact_name" == v1-provider-a08-*-"$run_id"-"$source_attempt" ]] || continue
-                  ;;
-                local)
-                  [[ "$artifact_name" =~ ^kio-v1-local-${CANDIDATE_SHA}-(linux|macos|windows)-attempt-${source_attempt}$ ]] || continue
-                  os="${BASH_REMATCH[1]}"
-                  case " $os_seen " in *" $os "*)
-                    echo "duplicate local evidence artifact for $os" >&2; exit 1 ;;
-                  esac
-                  os_seen="$os_seen $os"
-                  ;;
-                *) exit 1 ;;
-              esac
               [[ "$artifact_bytes" =~ ^[0-9]+$ ]]
               test "$artifact_bytes" -le "$max_artifact_bytes" || {
                 echo "verified $label artifact exceeds the evidence size bound: $artifact_name" >&2
@@ -244,11 +240,6 @@ jobs:
               }
               test "$expired" = false || {
                 echo "verified $label artifact is expired: $artifact_name" >&2
-                exit 1
-              }
-              matched=$((matched + 1))
-              test "$matched" -le 16 || {
-                echo "too many $label acceptance evidence artifacts" >&2
                 exit 1
               }
               artifact_dir="$root/${label}-${artifact_id}"
@@ -304,15 +295,16 @@ jobs:
                   --arg workflow_path "$source_path" \
                   --arg workflow_sha256 "$source_workflow_sha256" \
                   --argjson source_run_id "$run_id" \
-                  --argjson source_attempt "$source_attempt" \
+                  --argjson attempt "$attempt" \
                   '.candidate.candidate_sha == $candidate
                     and .workflow.run_id == $source_run_id
-                    and .workflow.attempt == $source_attempt
+                    and .workflow.attempt == $attempt
                     and .workflow.workflow_commit == $candidate
                     and .workflow.workflow_path == $workflow_path
                     and .workflow.workflow_sha256 == $workflow_sha256' "$file" >/dev/null
-                if test "$label" = local; then
-                  jq -e --arg os "$os" '.requirement.os == $os and .requirement.subcase == "authenticated_local"' "$file" >/dev/null
+                if test "$label" != native; then
+                  jq -e --arg os "$os" --arg subcase "$subcase" \
+                    '.os == $os and .subcase == $subcase' "$file" >/dev/null
                 fi
                 base="$entry"
                 case "$base" in
@@ -326,17 +318,6 @@ jobs:
               done
               rm "$archive"
             done <<< "$rows"
-            test "$matched" -gt 0 || {
-              echo "verified $label run has no matching acceptance artifacts" >&2
-              exit 1
-            }
-            if [[ "$label" == native || "$label" == local ]]; then
-              test "$matched" = 3
-              test "$(printf '%s\n' $os_seen | sort | tr '\n' ' ')" = 'linux macos windows ' || {
-                echo "$label evidence does not cover Linux, macOS, and Windows exactly once" >&2
-                exit 1
-              }
-            fi
           }
 
           select_artifacts native "$NATIVE_RUN_ID"

@@ -9,13 +9,15 @@
 3. F4 の前に両台へ同じ候補の dispatcher と固定 OCR 入力を配置する。[候補の固定入力と配置](../scripts/v1-local-gpu/README.md#candidate-bound-deployment-proposal)に従い、D-20261121-05 のホスト選択と固定 OCR image の用意を行う。有料レーンの確認は [provider 予算台帳](acceptance/provider-budget.md) に従う。
 4. `main` を ref とし、[ネイティブ受入](../.github/workflows/v1-acceptance.yml) を `candidate_sha` で実行する。3 OS の候補 package が発行された完了済み run の ID を、有料受入の `package_run_id` に渡す。GPU 受入と最終集約はネイティブ run の全件成功を必要とする。A12 は独立に再ビルドしたアーカイブも検証する。
 5. [provider 受入](../.github/workflows/v1-provider-acceptance.yml) は `operation=run`、`campaign_id`、`candidate_sha`、`package_run_id` を使う。[GPU 受入](../.github/workflows/v1-local-acceptance.yml) は `operation=run` と同じ `candidate_sha`・`package_run_id` を使う。台帳の予約は失敗・結果不明も消費として扱う。
-6. [最終集約](../.github/workflows/v1-acceptance-verify.yml) を同じ `candidate_sha` で実行する。成功 run が一意なら自動で選ぶ。複数ある場合は該当する `ci_run_id`、`native_run_id`、`provider_run_id`、`local_run_id` を指定する。集約成功と 51 件の受領書、候補 SHA、使用した run ID とパッケージを記録する。
+6. [最終集約](../.github/workflows/v1-acceptance-verify.yml) を `main` から、受入時と同じ `candidate_sha` で実行する。dispatch 先の `main` の SHA で通常 CI が成功していることを確認する。成功 run が一意なら自動で選ぶ。複数ある場合は該当する `ci_run_id`、`native_run_id`、`provider_run_id`、`local_run_id` を指定する。集約成功と 51 件の受領書、候補 SHA、使用した run ID とパッケージを記録する。
+
+最終集約は dispatch 先の `main` のコードで再利用判定と受領書の照合を行う。候補がそのコミットの祖先であり、差分が [受入証跡に影響しないパス](../crates/kio-eval/src/acceptance_reuse.rs) に限られる場合は、既存の受領書を再利用できる。最終集約 workflow と再利用判定モジュールはこの対象に含まれる。provider は provider × OS ごと、認証付き GPU は OS ごとに、検証済み run の最新 attempt 以下で最も新しい artifact を 1 つ選ぶ。expected と receipt の attempt はそれぞれ選んだ artifact と照合する。
 
 ## ローカル A08 の証跡
 
 各 OS で候補 package を照合し、GPU リース取得前に独立した runner 上の作業領域で CPU の EG2 を実行する。公開テキストと PNG のオフライン索引、検索、画像 open、再構築、native producer と台帳 0 を確認する。モデルの初回インストールには公開配布元への到達が必要。OCR 側は TLS トンネルで HTTP 200 を確認し、実 OCR の正規化、検索、grant の取り消しと台帳 0 を検証する。
 
-EG2 の成功記録はバイナリ・fixture・プロファイルを結び付ける。OCR 側がこの記録と実測 service identity を照合し、両方のツールを含む `kio.acceptance.receipt/v4` を OS ごとに 1 件作る。OCR と EG2 は別の作業領域を使う。Workflow は expected・receipt・EG2 記録・初期 identity・OCR 観測の存在を各 OS で検査し、リース回収も成功して初めて合格する。最終集約はバインディングを照合し、同一 run の最新 attempt に完全一致する Linux・macOS・Windows の受領書を各 1 件取り込む。ローカル受入を再実行するときは 3 OS を同じ attempt にそろえる。
+EG2 の成功記録はバイナリ・fixture・プロファイルを結び付ける。OCR 側がこの記録と実測 service identity を照合し、両方のツールを含む `kio.acceptance.receipt/v4` を OS ごとに 1 件作る。OCR と EG2 は別の作業領域を使う。Workflow は expected・receipt・EG2 記録・初期 identity・OCR 観測の存在を各 OS で検査し、リース回収も成功して初めて合格する。
 
 ## 外部資源の読み取り確認
 
