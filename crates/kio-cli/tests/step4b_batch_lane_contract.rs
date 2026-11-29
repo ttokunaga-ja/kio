@@ -605,11 +605,9 @@ fn resume_without_credential_holds_auth_before_ledger_admission() {
     fs::write(dir.path().join("scan.pdf"), scanned_pdf_bytes()).unwrap();
     init(&dir);
     kio(&dir, &["adapter", "external-send", "on"])
-        .env("MISTRAL_API_KEY", "KIO_SYNTHETIC_TEST_KEY")
         .assert()
         .success();
     kio(&dir, &["index", "--yes"])
-        .env("MISTRAL_API_KEY", "KIO_SYNTHETIC_TEST_KEY")
         .env("KIO_TEST_MISTRAL_OCR", "mock")
         .assert()
         .success();

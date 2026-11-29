@@ -384,6 +384,53 @@ fn changing_gemini_model_reindexes_into_a_separate_space() {
     }));
 }
 
+#[test]
+fn gemini_batch_completes_without_a_configured_markdown_recipient() {
+    let dir = scope();
+    let config = dir.path().join("home/config/kio");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("tools.toml"),
+        "[embedding.gemini_embedding_2]\nkind = 'online_api'\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        root(&dir).join("image.png"),
+        include_bytes!(
+            "../../kio-eval/acceptance-fixtures/v1/authenticated-local-public/image.png"
+        ),
+    )
+    .unwrap();
+    let realtime = json(&dir, "{}", &["index", "--realtime"]);
+    assert!(realtime["embedding_tasks_executed"].as_u64().unwrap() > 0);
+    let search = json(&dir, "{}", &["search", "TTL", "--mode", "vector"]);
+    assert!(!search["results"].as_array().unwrap().is_empty());
+
+    std::fs::write(root(&dir).join("batch.md"), "# Batch\n\nNew content.\n").unwrap();
+    let capture = dir.path().join("gemini-calls.jsonl");
+    let job = "batches/gemini-only";
+    let submit_script = serde_json::json!({
+        "state_sequence": ["BATCH_STATE_PENDING"],
+        "job_name": job,
+        "capture_path": capture,
+    })
+    .to_string();
+    json(&dir, &submit_script, &["index"]);
+    let key = submitted_key(&capture);
+    let resumed = json(&dir, &success_script(job, &key), &["batch", "resume"]);
+    assert_eq!(resumed["tasks_executed"], 1, "{resumed}");
+    assert_eq!(resumed["tasks_inflight"], 0, "{resumed}");
+
+    let status = json(&dir, "{}", &["status"]);
+    assert!(
+        status["tasks"].as_array().unwrap().iter().all(|task| {
+            task["output_ref"] != "online:mistral_ocr_markdownize" && task["hold_reason"] != "auth"
+        }),
+        "{status}"
+    );
+}
+
 /// `batch resume` polls, collects the inline results, writes the vectors, and
 /// settles the row — including clearing the `intent_token`, which an inline
 /// lane MUST do (no upload residue exists, so terminal is cleanup-complete;

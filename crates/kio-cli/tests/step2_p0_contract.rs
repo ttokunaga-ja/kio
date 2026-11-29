@@ -214,6 +214,10 @@ fn json_success<const N: usize>(dir: &TempDir, args: [&str; N]) -> Value {
     serde_json::from_slice(&output).unwrap()
 }
 
+fn index_with_mock_ocr<const N: usize>(dir: &TempDir, args: [&str; N]) -> Value {
+    json_success_with_env(dir, args, &[(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")])
+}
+
 fn json_success_with_env<const N: usize>(
     dir: &TempDir,
     args: [&str; N],
@@ -899,7 +903,7 @@ fn ct2_budget_004_cli_cap_zero_pauses_online_task() {
     // online-lifecycle fixture is a PDF (the test's intent is budget/pause, not
     // media routing).
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello budget"])).unwrap();
-    let output = json_success(&dir, ["index", "--yes"]);
+    let output = index_with_mock_ocr(&dir, ["index", "--yes"]);
     assert!(output["paused_tasks"].as_u64().unwrap() > 0);
     let status = json_success(&dir, ["status"]);
     assert!(status["tasks"].as_array().unwrap().iter().any(|task| {
@@ -1069,7 +1073,7 @@ fn ct2_secrets_003_tier_b_local_but_online_held() {
             .iter()
             .any(|c| c["path"] == "api_token.pdf" && c["reason"] == "secrets_tier_b_warning")
     );
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let status = json_success(&dir, ["status"]);
     // The online task is held, not sendable.
     assert!(
@@ -1281,7 +1285,7 @@ fn ct2_network_001_yes_does_not_issue_online_tasks() {
     // R9-2: only non-text-native files enqueue online tasks; PDF fixture keeps the
     // network-opt-in lifecycle intent.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    let output = json_success(&dir, ["index", "--yes"]);
+    let output = index_with_mock_ocr(&dir, ["index", "--yes"]);
     assert!(output["pending_online_tasks"].as_u64().unwrap() > 0);
     let status = json_success(&dir, ["status"]);
     assert!(status["tasks"].as_array().unwrap().iter().any(|task| {
@@ -1299,14 +1303,14 @@ fn ct2_network_003_adapter_revoke_blocks_future_online_work() {
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success(&dir, ["adapter", "external-send", "off"]);
     // R9-2: the post-revoke online-task subject is a PDF (non-text-native).
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["new after revoke"])).unwrap();
     let before_head = fs::read(dir.path().join(".kio/HEAD")).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     assert_ne!(fs::read(dir.path().join(".kio/HEAD")).unwrap(), before_head);
-    json_success(&dir, ["index", "--offline"]);
+    index_with_mock_ocr(&dir, ["index", "--offline"]);
     let status = json_success(&dir, ["status"]);
     assert!(status["tasks"].as_array().unwrap().iter().any(|task| {
         task["input_path"] == "b.pdf"
@@ -1459,7 +1463,7 @@ fn ct2_adapter_013_baseline_and_ai_artifacts_coexist() {
     // R9-2: only non-text-native files enqueue an online task, so the coexistence
     // fixture (baseline + online-AI artifacts) is a PDF.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let baseline_root = dir.path().join(".kio/objects/normalized_units");
     let before = collect_files(&baseline_root);
     kio(&dir, ["batch", "resume"])
@@ -1482,7 +1486,7 @@ fn ct2_budget_005_online_success_records_ledger_and_caps_next_task() {
     // R9-2: online-cost lifecycle uses PDF fixtures (text-native files are baseline
     // only, no online task).
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello online cost"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -1507,7 +1511,7 @@ fn ct2_budget_005_online_success_records_ledger_and_caps_next_task() {
     )
     .unwrap();
     fs::write(dir.path().join("b.pdf"), fake_pdf(&["second online cost"])).unwrap();
-    let output = json_success(&dir, ["index", "--yes"]);
+    let output = index_with_mock_ocr(&dir, ["index", "--yes"]);
     assert!(output["paused_tasks"].as_u64().unwrap() > 0);
     let status = json_success(&dir, ["status"]);
     assert!(status["tasks"].as_array().unwrap().iter().any(|task| {
@@ -1533,7 +1537,7 @@ fn r11_2_batch_resume_budget_pause_exits_6() {
     approve_all_adapters(&dir);
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["budget pause body"])).unwrap();
     // The explicit adapter grant makes the online task Pending-ready.
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // Zero the markdownize per_adapter cap so the pending online send is over budget
     // on resume. CL57 (04 §5.4): per_adapter is DEVICE-layer only ("folder cap は
     // total のみ") — `ops::check_then_reserve`'s third condition reads
@@ -1681,7 +1685,7 @@ fn folder_cap_pauses_over_budget_task() {
         "[budget]\nmonthly_usd_cap = 0\n",
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let status = json_success(&dir, ["status"]);
     assert!(
         status["tasks"].as_array().unwrap().iter().any(|task| {
@@ -1701,7 +1705,7 @@ fn ct2_image_003_cli_mock_preserves_links_when_replacing_images() {
     // R9-2: image-link replacement happens on the online OCR path, only reached by
     // non-text-native files → PDF fixture.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello image link"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -1734,7 +1738,7 @@ fn w2_related_images_are_derived_from_chunk_bodies_and_omitted_when_absent() {
         "# plain\n\nplaintextmarker has no figures at all.\n",
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -1793,7 +1797,7 @@ fn ct2_task_005_auth_error_task_is_not_retried() {
     approve_all_adapters(&dir);
     // R9-2: online-task retry lifecycle uses a PDF fixture (non-text-native).
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello auth"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // R11-2: an auth failure driven this pass → docs/04 §5.6 exit 5, result on stdout.
     let resumed = json_code_stdout_with_env(
         &dir,
@@ -1838,7 +1842,7 @@ fn ct2_task_009_failed_online_task_is_not_reenqueued_by_reindex() {
     // R9-2: PDF fixture so a retryable online task exists to guard against reindex
     // re-enqueue.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello dedup"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // R11-2: a retryable (rate_limit) failure driven this pass → exit 3 (some
     // retryable work remains), result on stdout.
     json_code_stdout_with_env(
@@ -1859,7 +1863,7 @@ fn ct2_task_009_failed_online_task_is_not_reenqueued_by_reindex() {
     assert!(failed["next_retry_at"].is_string());
 
     // 未変更で再 index — task 総数が増えない (新規 online task が発行されない)
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let status = json_success(&dir, ["status"]);
     assert_eq!(status["tasks"].as_array().unwrap().len(), tasks_after_fail);
     let rate_limited_count = status["tasks"]
@@ -1881,7 +1885,7 @@ fn ct2_task_006_partial_online_result_persists_partial_status() {
         fake_pdf(&["partial one", "partial two"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let resumed = json_code_stdout_with_env(
         &dir,
         ["batch", "resume"],
@@ -1916,7 +1920,14 @@ fn r9_4_partial_task_recovers_via_retry_and_status_counts_it() {
         kio_adapter::catalog::DETERMINISTIC_EVAL_EMBEDDING_ENV,
         "scale-v3",
     );
-    json_success_with_env(&dir, ["index", "--yes"], &[free_embedding]);
+    json_success_with_env(
+        &dir,
+        ["index", "--yes"],
+        &[
+            free_embedding,
+            (TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock"),
+        ],
+    );
     // `partial_network` keeps one accepted unit and explicitly declares the other
     // as retryable. A dropped output without that declaration is a contract violation.
     let first = json_code_stdout_with_env(
@@ -2098,7 +2109,7 @@ fn ct4_bbox_006_single_discovered_unit_total_miss_retries_to_done() {
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     fs::write(dir.path().join("diagram.png"), valid_png()).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
 
     let first = json_code_stdout_with_env(
         &dir,
@@ -2157,7 +2168,7 @@ fn r10_4_retryable_failure_respects_budget_and_stops_resending() {
         fake_pdf(&["page one alpha", "page two beta"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let first = json_code_stdout_with_env(
         &dir,
         ["batch", "resume"],
@@ -2273,7 +2284,7 @@ fn r11_6_unit_scoped_retry_prorates_cost_and_preserves_done_units() {
         fake_pdf(&["page one alpha", "page two beta", "page three gamma"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let first_result = json_code_stdout_with_env(
         &dir,
         ["batch", "resume"],
@@ -2352,7 +2363,7 @@ fn r9_7_batch_retry_reports_failed_attempts_in_json() {
     approve_all_adapters(&dir);
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["body text"])).unwrap();
     // Approve network so the Pending online task is ready to send.
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // Retry drives the Pending online task; the auth_error mock fails the send.
     // R11-2: the auth failure this pass exits 5, with the full result JSON on stdout.
     let retry = json_code_stdout_with_env(
@@ -2393,7 +2404,7 @@ fn r9_2_text_native_files_do_not_enqueue_online_ocr_task() {
     // that could stop enqueueing.
     fs::write(dir.path().join("note.md"), "# Note\n\nbody text here\n").unwrap();
     fs::write(dir.path().join("plain.txt"), "just some plain text\n").unwrap();
-    let output = json_success(&dir, ["index", "--yes"]);
+    let output = index_with_mock_ocr(&dir, ["index", "--yes"]);
     assert_eq!(
         output["pending_online_tasks"].as_u64().unwrap(),
         0,
@@ -2411,7 +2422,7 @@ fn r9_2_text_native_files_do_not_enqueue_online_ocr_task() {
 
     // A PDF in the same scope still enqueues an online task (routing preserved).
     fs::write(dir.path().join("scan.pdf"), fake_pdf(&["scanned page"])).unwrap();
-    let output = json_success(&dir, ["index", "--yes"]);
+    let output = index_with_mock_ocr(&dir, ["index", "--yes"]);
     assert!(
         output["pending_online_tasks"].as_u64().unwrap() > 0,
         "a PDF must still enqueue an online task: {output}"
@@ -2436,7 +2447,7 @@ fn ct2_task_007_online_task_not_reissued_for_completed_identity() {
     approve_all_adapters(&dir);
     // R9-2: PDF fixture so a real online task is enqueued for the dedup guard.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello dedup"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -2463,7 +2474,7 @@ fn ct2_task_007_online_task_not_reissued_for_completed_identity() {
     assert!(ledger_before > 0);
 
     // Unchanged re-index: the pipeline runs but must not pile a duplicate task.
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let after = json_success(&dir, ["status"]);
     assert_eq!(
         after["tasks"].as_array().unwrap().len(),
@@ -2494,7 +2505,7 @@ fn ct2_task_007_online_task_not_reissued_for_completed_identity() {
         fake_pdf(&["hello dedup changed content"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let changed = json_success(&dir, ["status"]);
     let pending_online = changed["tasks"]
         .as_array()
@@ -2525,7 +2536,7 @@ fn ct2_task_008_retryable_failure_defers_until_backoff_elapses() {
     approve_all_adapters(&dir);
     // R9-2: PDF fixture so a real online task exists to fail and retry.
     fs::write(dir.path().join("a.pdf"), fake_pdf(&["hello retry backoff"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
 
     // Fail the online task with a rate-limit-like (retryable) error at T0.
     // R11-2: a retryable failure driven this pass exits 3 (result on stdout).
@@ -2820,7 +2831,7 @@ fn r13_1_online_incremental_fires_on_light_revision_and_reuses_unchanged() {
         fake_pdf(&["p1", "p2", "p3", "p4", "p5"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -2833,7 +2844,7 @@ fn r13_1_online_incremental_fires_on_light_revision_and_reuses_unchanged() {
         fake_pdf(&["p1", "p2 changed", "p3", "p4", "p5"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -2871,7 +2882,7 @@ fn r13_1_online_full_when_change_rate_exceeds_threshold() {
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["a1", "a2", "a3"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -2880,7 +2891,7 @@ fn r13_1_online_full_when_change_rate_exceeds_threshold() {
 
     // v2: every page changes (change_rate 3/3 = 1.0 >= 0.30) → stays Full.
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["b1", "b2", "b3"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -2921,7 +2932,7 @@ fn r13_1_online_incremental_incomplete_response_never_falls_back_to_full() {
         fake_pdf(&["p1", "p2", "p3", "p4", "p5", "p6", "p7"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -2933,7 +2944,7 @@ fn r13_1_online_incremental_incomplete_response_never_falls_back_to_full() {
         fake_pdf(&["p1", "p2 X", "p3", "p4 X", "p5", "p6", "p7"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // An incomplete incremental response is terminal. It must never cause an
     // automatic paid Full retry, because the dropped unit has no provider-declared
     // retry classification.
@@ -3048,7 +3059,7 @@ fn r14_1_online_mutable_unit_cache_loss_uses_immutable_incremental_baseline() {
         fake_pdf(&["p1", "p2", "p3", "p4", "p5"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -3077,7 +3088,7 @@ fn r14_1_online_mutable_unit_cache_loss_uses_immutable_incremental_baseline() {
         fake_pdf(&["p1", "p2 changed", "p3", "p4", "p5"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let resume = json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -3200,7 +3211,7 @@ fn r14_2_stale_online_task_superseded_then_recovers_on_reindex() {
     approve_all_adapters(&dir);
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["p1", "p2"])).unwrap();
     // `index` enqueues the online task for H(v1) but does NOT run it.
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let instances_before = instance_manifest_count(&dir);
 
     // (a) Edit to v2 WITHOUT re-indexing → the online task's input_hash is now stale.
@@ -3244,7 +3255,7 @@ fn r14_2_stale_online_task_superseded_then_recovers_on_reindex() {
     // (c)+(d) recovery: re-index enqueues a fresh online task for the CURRENT (v2)
     // content; batch resume completes it under its own correct identity. Since no v1
     // online instance was poisoned, the next enrichment is a clean send.
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     let recover = json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -3272,7 +3283,7 @@ fn r14_2_unchanged_online_task_executes_normally() {
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["p1", "p2"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // No edit between enqueue and execution.
     let resume = json_success_with_env(
         &dir,
@@ -3314,7 +3325,7 @@ fn r15_2_stale_online_task_supersede_does_not_phantom_charge() {
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["p1", "p2"])).unwrap();
     // `index` enqueues the online task for H(v1) but does NOT run it — so no markdown
     // charge has landed yet (the send is what bills).
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
 
     let markdown_rows = |dir: &TempDir| -> usize {
         ledger_lines(dir)
@@ -3376,7 +3387,7 @@ fn r15_6_zero_change_incremental_reuses_without_calling_adapter() {
     let v1 = fake_pdf(&["stable page body content"]);
     fs::write(dir.path().join("report.pdf"), &v1).unwrap();
     // v1: enqueue + run the online task (mock) → the prior online instance.
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_success_with_env(
         &dir,
         ["batch", "resume"],
@@ -3397,7 +3408,7 @@ fn r15_6_zero_change_incremental_reuses_without_calling_adapter() {
     let v2 = format!("{v1}%kio-metadata-only-change\n");
     assert_ne!(hash_bytes(v2.as_bytes()), hash_bytes(v1.as_bytes()));
     fs::write(dir.path().join("report.pdf"), &v2).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
 
     // Resume under `no_change_no_send`: an incremental send would fail loudly (the seam's
     // guard). With the fix the 0-change task never calls the adapter, so it completes
@@ -3589,7 +3600,7 @@ fn r14_5_batch_permanent_failure_logs_batch_error_code() {
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["p1", "p2"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // Edit without re-indexing → the online task is stale (permanent failure) → exit 4.
     fs::write(
         dir.path().join("report.pdf"),
@@ -3622,7 +3633,7 @@ fn r14_5_batch_partial_failure_logs_batch_error_code() {
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     fs::write(dir.path().join("report.pdf"), fake_pdf(&["p1", "p2"])).unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     json_code_stdout_with_env(
         &dir,
         ["batch", "resume"],
@@ -3656,7 +3667,7 @@ fn r14_6_pin_change_gates_incremental_before_send() {
         fake_pdf(&["p1", "p2", "p3", "p4", "p5"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
     // v1 online instance under the default pin (mistral-ocr-2505).
     json_success_with_env(
         &dir,
@@ -3670,7 +3681,7 @@ fn r14_6_pin_change_gates_incremental_before_send() {
         fake_pdf(&["p1", "p2 changed", "p3", "p4", "p5"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes"]);
+    index_with_mock_ocr(&dir, ["index", "--yes"]);
 
     // pin_changed: the resolved profile differs from the v1 instance, so the gate must
     // fire BEFORE any send. If an incremental send is attempted (the old post-send order),
@@ -3952,6 +3963,7 @@ fn f5_child_paid_placeholder_finalization_preserves_binding_and_pass_counts() {
                 .env("TMPDIR", &tmp)
                 .env("TMP", &tmp)
                 .env("TEMP", &tmp)
+                .env(TEST_STANDARD_ONLINE_MARKDOWNIZE_ENV, "mock")
                 .env("KIO_TEST_TASK_EMBED_TRACE", &trace)
                 .env("KIO_TEST_QUERY_EMBED_TRACE", &trace)
                 .args(args)
@@ -4648,7 +4660,7 @@ fn resource_limit_edited_original_retires_old_hold() {
     let dir = scope();
     let old = valid_png();
     fs::write(dir.path().join("document.png"), &old).unwrap();
-    json_success(&dir, ["index", "--yes", "--offline"]);
+    index_with_mock_ocr(&dir, ["index", "--yes", "--offline"]);
     let task: kio_pipeline::task::TaskDescriptor = serde_json::from_value(json!({
         "task_id":"task_old_resource", "type":"markdownize", "mode":"full", "input_path":"document.png",
         "input_hash":hash_bytes(&old),"previous_raw_hash":null,"parent_run_id":null,"changed_unit_keys":[],
@@ -4663,7 +4675,7 @@ fn resource_limit_edited_original_retires_old_hold() {
     let mut changed = old.clone();
     changed.extend_from_slice(b"changed");
     fs::write(dir.path().join("document.png"), &changed).unwrap();
-    json_success(&dir, ["index", "--yes", "--offline"]);
+    index_with_mock_ocr(&dir, ["index", "--yes", "--offline"]);
     let tasks = store.all().unwrap();
     let retired = tasks.iter().find(|t| t.task_id == task.task_id).unwrap();
     assert_eq!(retired.status, TaskStatus::Failed);
@@ -4681,7 +4693,7 @@ fn exhausted_network_retry_without_resource_hold_allows_explicit_unknown_resend(
         fake_pdf(&["unknown result page"]),
     )
     .unwrap();
-    json_success(&dir, ["index", "--yes", "--offline"]);
+    index_with_mock_ocr(&dir, ["index", "--yes", "--offline"]);
     initialize_paid_ledger(&dir);
     approve_all_adapters(&dir);
     let store = TaskStore::new(dir.path().join(".kio"));

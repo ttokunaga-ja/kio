@@ -105,6 +105,7 @@ fn changed_local_input_preserves_paid_stamp_when_budget_is_unknown() {
     let _lock = kio_core::test_control::test_env_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    let _ocr = TestEnvGuard::set("KIO_TEST_MISTRAL_OCR", "mock");
     const PNG: &[u8] = include_bytes!(
         "../../kio-eval/acceptance-fixtures/v1/authenticated-local-public/image.png"
     );

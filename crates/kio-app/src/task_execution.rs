@@ -1702,6 +1702,15 @@ pub(crate) fn enqueue_online_placeholder_task(
         return Ok(());
     }
 
+    // An online placeholder binds this input to Mistral, so create it only
+    // when that route is configured. Existing tasks keep their recipient and
+    // reach credential admission even if the configuration is later removed.
+    if local_ocr.is_none()
+        && !external_send::online_markdown_configured(adapter_settings, repo.control())
+    {
+        return Ok(());
+    }
+
     let estimated_usd =
         estimate_online_markdownize_cost(candidate.size_bytes, effective_bbox_policy);
     // A paid Markdownize task is ready when device policy admits it for batch execution.
