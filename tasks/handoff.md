@@ -4,18 +4,14 @@
 
 kio の作業環境は時期によって丸ごと切り替わる（D-20261121-02）。通常は Mac、学会などで Mac を安定して使えない期間は個人デスクトップ WSL を使う。切り替えは利用者が指示し、作業内容によって環境を使い分けない。同時に両方の環境で作業しない。どちらの環境でも、この文書と `git pull` で作業を再開できる。切り替えるときは「6. 環境の切り替え」の手順に従い、この冒頭と「1」を書き換える。
 
-## 0. 現在の状態（2026-11-28）
+## 0. 現在の状態（2026-11-30）
 
-- **F4（正式な受入）は完了した。** 候補は main の `18eead30`。通常 CI（run 46090663831）、native（46097516326）、local（46143557661）、provider（46145639826、campaign `v1-f4-2026-11b`）がそれぞれ成功し、`v1-acceptance-verify.yml`（run 46146328760）が受領書の全体行列を照合して成功した。
-- provider の台帳（branch `codex/provider-acceptance-ledger`）には、この campaign で各 provider USD 1.80 の予約がある（上限 USD 10）。この branch は消さない。
-- GPU 受入は 4070 で行った。研究室は OCR イメージを取得できない（§1）ため、`KIO_LAB_JUMP_HOST` は `100.97.109.109` のままにしている。研究室へ戻すには、イメージを digest を保って移すか、研究室ネットワークで許可を得る必要がある。dispatcher は配置済みの候補しか受け付けないので、候補の SHA が変わるたびに両ホストへ再配置する。
-- F4 後の第 1 段（main の `e054b23a` まで）で次を統合した：受入ツールの簡素化（EG2 を GPU のリース前に各 OS で確認、OCR 起動前の固定コード、cleanup を Finish までに限定、artifact 名に attempt、配置する固定ファイルを 5 件に削減）、全文検索・export の tool-lock 一律検査の削除、Office の形式別 probe と LibreOffice 26.8.3.1 のフォントキャッシュ symlink の許容（実変換を確認）、Mistral latest の系列内解決・OCR 応答モデル名の照合統一・Gemini モデルの設定化（`docs/07` を更新）、時間依存テスト 3 件の修正。
-  - 受入ツールの変更で配置する固定ファイルが変わったため、次の local 受入の前に両ホストへ再配置する。
-- 残る課題（一覧・チェックポイント・概算は [F4 後の作業計画](post-f4-plan.md)）：
-  - provider 台帳と履歴の回復の自動化（監査 #6・#9）。
-  - chunking の不安定なテスト（該当テスト未特定）。
-  - §1 の S4U。
-  - 調査用 branch の `probe/appcontainer`、`probe/win-timing`、`probe/office` を残している。
+- **F4 後の受入の再確認（CP3）は完了した。** 候補は main の `7e9ddf40`。通常 CI（run 46269519476）、native（46269519353）、local（46279540588 attempt 3）、provider（46279574553、campaign `v1-f4-2026-11b`）が成功し、`v1-acceptance-verify.yml`（run 46305762744、main `f50246d2`）が受領書 51 件を照合して成功した。F4 本体（候補 `18eead30`、集計 run 46146328760）は 2026-11-28 に完了している。
+- 最終集計は dispatch 先の main のコードで検証ツールを作り、集計 workflow と `crates/kio-eval/src/acceptance_reuse.rs` を証拠に影響しない変更として扱う（2026-11-30 決定）。dispatch 先の main で通常 CI が成功している必要がある。
+- provider の台帳（branch `codex/provider-acceptance-ledger`）は workflow の GITHUB_TOKEN で書く。campaign `v1-f4-2026-11b` の予約は各 provider 約 USD 2.40（上限 USD 10）。この branch は消さない。
+- GPU 受入は 4070 で行う（`KIO_LAB_JUMP_HOST` は `100.97.109.109`）。研究室へ戻すにはイメージを digest を保って移す必要がある（T4-3）。dispatcher は配置済みの候補しか受け付けないので、候補の SHA が変わるたびに両ホストへ再配置する。
+- D-20261129-01・02（外部送信を端末全体の許可 1 つに、設定の簡素化）は実装済み。新しい OCR タスクは Markdownize の経路（またはローカル OCR）が設定されているときだけ作る。
+- 残る課題（一覧・チェックポイント・概算は [F4 後の作業計画](post-f4-plan.md)）：P4（GPU リースの独立回収、研究室への OCR イメージ移送、T4-7 の初回 index 承認の判断ほか）と P6。
 
 ## 1. 最後に環境を切り替えた時点の状態（2026-11-21、WSL → Mac）
 
