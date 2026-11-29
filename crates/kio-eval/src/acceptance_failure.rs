@@ -41,7 +41,7 @@ pub struct FailureOptions {
     pub receipt: PathBuf,
 }
 
-/// Run the four bounded A08/mock-failure scenarios. A receipt is written only
+/// Run the bounded A08/mock-failure scenarios. A receipt is written only
 /// after each scenario has observed persisted CLI/ledger evidence.
 pub fn run_a08(options: &FailureOptions) -> Result<AcceptanceReceipt, AcceptanceError> {
     validate_options(options)?;
@@ -126,10 +126,10 @@ fn missing_credential_pre_admission(
     options: &FailureOptions,
 ) -> Result<(), AcceptanceError> {
     let device = Device::new(root, "missing-credential")?;
-    // The debug binary establishes the normal approved/enqueued fixture. The
+    // The debug binary establishes the fixture with external-send ON and an enqueued task. The
     // actual pre-admission command is release-only and inherits no test control,
     // synthetic key, or ambient credential from `child`'s env_clear boundary.
-    setup_online_task(&device, options, None)?;
+    setup_online_task(&device, options)?;
     let before = ledger_counts(&device)?;
     let output = release(options, &device, &["batch", "resume"])?;
     require_exit(&output, 5, "missing credential pre-admission")?;
@@ -147,12 +147,12 @@ fn missing_credential_pre_admission(
 
 fn auth_failure(root: &Path, options: &FailureOptions) -> Result<(), AcceptanceError> {
     let device = Device::new(root, "auth")?;
-    setup_online_task(&device, options, None)?;
+    setup_online_task(&device, options)?;
     let before = auth_ledger_observation(&device)?;
     let output = debug(
         options,
         &device,
-        &["batch", "resume"],
+        &["batch", "resume", "--realtime"],
         &[("KIO_TEST_MISTRAL_OCR", "auth_error")],
     )?;
     require_exit(&output, 5, "auth failure")?;
@@ -187,11 +187,11 @@ fn auth_failure(root: &Path, options: &FailureOptions) -> Result<(), AcceptanceE
 
 fn rate_limit(root: &Path, options: &FailureOptions) -> Result<(), AcceptanceError> {
     let device = Device::new(root, "rate-limit")?;
-    setup_online_task(&device, options, None)?;
+    setup_online_task(&device, options)?;
     let rate = debug(
         options,
         &device,
-        &["batch", "resume"],
+        &["batch", "resume", "--realtime"],
         &[
             ("KIO_TEST_MISTRAL_OCR", "rate_limit_after"),
             ("KIO_FIXED_NOW", FIXED_NOW),
@@ -219,7 +219,7 @@ fn rate_limit(root: &Path, options: &FailureOptions) -> Result<(), AcceptanceErr
     let early = debug(
         options,
         &device,
-        &["batch", "resume"],
+        &["batch", "resume", "--realtime"],
         &[
             ("KIO_TEST_MISTRAL_OCR", "mock"),
             ("KIO_FIXED_NOW", "2026-09-08T00:00:10Z"),
@@ -232,7 +232,7 @@ fn rate_limit(root: &Path, options: &FailureOptions) -> Result<(), AcceptanceErr
     let late = debug(
         options,
         &device,
-        &["batch", "resume"],
+        &["batch", "resume", "--realtime"],
         &[
             ("KIO_TEST_MISTRAL_OCR", "mock"),
             ("KIO_FIXED_NOW", "2026-09-08T00:00:31Z"),
@@ -254,14 +254,14 @@ fn budget_denial(root: &Path, options: &FailureOptions) -> Result<(), Acceptance
     // truthfully reports no work and exits zero. Install the device cap only
     // after setup has established a pending online task. This makes the
     // bounded command itself prove the admission denial.
-    setup_online_task(&device, options, None)?;
+    setup_online_task(&device, options)?;
     write_device_config(&device, "[budget]\nmonthly_usd_cap = 0.0\n")?;
     let capture = device.private.join("sent-media.jsonl");
     let before = ledger_counts(&device)?;
     let output = debug(
         options,
         &device,
-        &["batch", "resume"],
+        &["batch", "resume", "--realtime"],
         &[
             ("KIO_TEST_MISTRAL_OCR", "mock"),
             (
@@ -298,7 +298,7 @@ fn budget_denial(root: &Path, options: &FailureOptions) -> Result<(), Acceptance
 
 fn unknown_accepted_request(root: &Path, options: &FailureOptions) -> Result<(), AcceptanceError> {
     let device = Device::new(root, "unknown-accepted")?;
-    setup_batch_task(&device, options)?;
+    setup_online_task(&device, options)?;
     let capture = device.private.join("batch-calls.jsonl");
     let failed_script = json!({"fail_phase":"create_job", "capture_path": capture});
     let failed = debug(
@@ -374,12 +374,12 @@ fn unknown_accepted_request(root: &Path, options: &FailureOptions) -> Result<(),
 /// existing task. A later mock-backed resume is the sole fresh submission.
 fn unknown_sync_resend(root: &Path, options: &FailureOptions) -> Result<(), AcceptanceError> {
     let device = Device::new(root, "unknown-sync-resend")?;
-    setup_online_task(&device, options, None)?;
+    setup_online_task(&device, options)?;
     let capture = device.private.join("sync-media-capture.json");
     let failed = debug(
         options,
         &device,
-        &["batch", "resume"],
+        &["batch", "resume", "--realtime"],
         &[("KIO_TEST_MISTRAL_OCR", "network_error")],
     )?;
     require_exit(&failed, 4, "unknown sync request")?;
@@ -547,17 +547,10 @@ impl Device {
     }
 }
 
-fn setup_online_task(
-    device: &Device,
-    options: &FailureOptions,
-    budget: Option<&str>,
-) -> Result<(), AcceptanceError> {
+fn setup_online_task(device: &Device, options: &FailureOptions) -> Result<(), AcceptanceError> {
     copy_fixture(device, options)?;
     release_ok(options, device, &["init"])?;
     release_ok(options, device, &["ledger", "init"])?;
-    if let Some(body) = budget {
-        write_device_config(device, body)?;
-    }
     debug_ok(
         options,
         device,
@@ -575,24 +568,6 @@ fn setup_online_task(
 fn write_device_config(device: &Device, body: &str) -> Result<(), AcceptanceError> {
     fs::create_dir_all(device.private.join("xdg-config/kio")).map_err(io)?;
     fs::write(device.private.join("xdg-config/kio/config.toml"), body).map_err(io)
-}
-
-fn setup_batch_task(device: &Device, options: &FailureOptions) -> Result<(), AcceptanceError> {
-    copy_fixture(device, options)?;
-    release_ok(options, device, &["init"])?;
-    release_ok(options, device, &["ledger", "init"])?;
-    debug_ok(
-        options,
-        device,
-        &["adapter", "external-send", "on"],
-        &[("KIO_TEST_MISTRAL_OCR", "mock")],
-    )?;
-    debug_ok(
-        options,
-        device,
-        &["index", "--yes"],
-        &[("KIO_TEST_MISTRAL_OCR", "mock")],
-    )
 }
 
 fn copy_fixture(device: &Device, options: &FailureOptions) -> Result<(), AcceptanceError> {

@@ -259,12 +259,7 @@ pub fn run_eg2(
     let binary = root.join(CANDIDATE_COPY);
     json(&binary, &private, &scope, &["init"])?;
     json(&binary, &private, &scope, &["ledger", "init"])?;
-    json(
-        &binary,
-        &private,
-        &scope,
-        &["model", "install", "embeddinggemma-2", "--yes"],
-    )?;
+    json(&binary, &private, &scope, &["model", "install", "--yes"])?;
     let readiness = json(&binary, &private, &scope, &["model", "status"])?;
     if readiness.get("readiness").and_then(Value::as_str) != Some("ready") {
         return Err(invalid("EG2 model and runtime are not ready"));

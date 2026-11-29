@@ -754,7 +754,7 @@ fn run_ledger_experiments(options: &FaultOptions, work: &Path) -> Result<(), Acc
                 &device,
                 name,
                 point,
-                &["--json", "batch", "resume"],
+                &["--json", "batch", "resume", "--realtime"],
             )?,
             "ledger_backup_proof" => fault_command(
                 options,

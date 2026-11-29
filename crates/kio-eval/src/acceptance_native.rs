@@ -1907,13 +1907,7 @@ fn watch_run_must_fail(
 ) -> Result<(), AcceptanceError> {
     let mut command = base(binary, isolated, Some(root))?;
     command
-        .args([
-            "--json",
-            "watch",
-            "run",
-            "--reconcile-interval-seconds",
-            "1",
-        ])
+        .args(["--json", "watch", "run"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
