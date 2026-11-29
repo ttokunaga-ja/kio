@@ -52,8 +52,9 @@
 | T4-4 | S4U の keepalive をサインアウト後に確かめる（ホストでの利用者の操作が要る） | 利用者＋統括 | 0.5 | — | 保留 |
 | T4-5 | 通常再構築時の UID drain、Windows SSH 設定の簡素化、ホスト成果物の再利用と再ハッシュの頻度の見直し | Codex | 2 | T4-2 | 未着手 |
 | T4-6 | 調査用 branch（`probe/appcontainer`、`probe/win-timing`、`probe/office`）の扱いを決める | 利用者 | 0.1 | — | 要判断 |
+| T4-7 | 初回 index の承認：`docs/06` §2 は初回の明示承認（非対話は exit 2）を定めるが、`crates/kio-app/src/index/command.rs` は検証済みの scope 登録をローカル走査の許可として扱う。どちらに揃えるか決める（P5 の統合で発見、既存の不一致） | 利用者＋Codex | 0.5 | — | 要判断 |
 
-- 人日の合計：8.6。暦日（並列）：T4-2 → T4-5 の 5 日。T4-1 と T4-3 はその間に並べられる。
+- 人日の合計：9.1。暦日（並列）：T4-2 → T4-5 の 5 日。T4-1 と T4-3 はその間に並べられる。
 
 ### P5：利用者の判断と実装（CP5）
 
@@ -68,7 +69,7 @@
 | T5-5 | 検索の調整値を内部化し、`--offset` を削除 | Codex `post-search` | 1.5 | 統合済み |
 | T5-6 | レーンを Batch 既定と `--realtime` だけにし、警告率・soft-stop・`--override-budget` を削除 | Codex `post-budget` | 2 | 統合済み |
 | T5-7 | Adapter の固定値設定、chunking・Markdownize のしきい値、watch の秒数、EG2 のモデル名を簡素化 | Codex `post-config` | 2 | 統合済み |
-| T5-8 | 統合（共有ファイルの競合解消）、サンドボックス外のテスト、ローカル検証、CI | 統括 | 2 | 進行中（統合後の全体検証で失敗したテストを `post-integrate2` で修正中） |
+| T5-8 | 統合（共有ファイルの競合解消）、サンドボックス外のテスト、ローカル検証、CI | 統括 | 2 | 進行中（`post-integrate`・`post-integrate2` で統合後の失敗を修正。ローカル検証は成功、`868f7244` の CI run 46217012131 待ち） |
 
 - 人日の合計：17。暦日（並列）：T5-1 → T5-8 の 7 日。T5-3・T5-5〜7 は T5-1 と並べる。
 - GitHub 設定（T5-4）：2026-11-29 に Environment `v1-provider-ledger-authority` と ruleset `v1-provider-ledger-creation-update-restriction` を削除し、利用者が専用 App を削除した。ruleset `v1-provider-ledger-immutable-history` は残す。
