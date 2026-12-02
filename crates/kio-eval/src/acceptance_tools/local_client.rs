@@ -78,6 +78,9 @@ fn write_route_material(root: &Path, key: &str, hosts: &str) -> Result<(), Strin
 pub enum Mode {
     Prepare,
     Run,
+    /// Independent, idempotent release of this job's lease with the capability
+    /// that prepare wrote. A no-op when prepare never published one.
+    Cleanup,
 }
 
 /// The route root is derived from `--identity-file`. Route state must remain
@@ -123,6 +126,11 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<(), String> {
+    if matches!(args.mode, Mode::Cleanup) && fs::symlink_metadata(&args.capability_file).is_err() {
+        // Prepare never reached the capability publication, so no lease can
+        // be held by this job.
+        return Ok(());
+    }
     let mut client = Client::new(&args)?;
     match args.mode {
         Mode::Prepare => {
@@ -140,6 +148,10 @@ pub fn run(args: Args) -> Result<(), String> {
             });
             let output = finish_after_error(prepared, || client.invoke(Verb::Finish).map(|_| ()))?;
             println!("{output}");
+        }
+        Mode::Cleanup => {
+            client.load_capability(&args.capability_file)?;
+            client.invoke(Verb::Finish)?;
         }
         Mode::Run => {
             client.load_capability(&args.capability_file)?;
@@ -1225,6 +1237,34 @@ mod tests {
         assert!(!config.contains("//?/"));
         assert_eq!(config.matches("GlobalKnownHostsFile none").count(), 1);
         assert!(!config.contains('\\'));
+    }
+
+    #[test]
+    fn cleanup_without_a_published_capability_sends_nothing() {
+        let temp = super::super::canonical_tempdir();
+        let route = temp.path().join("route");
+        let args = Args {
+            mode: Mode::Cleanup,
+            candidate: "a".repeat(40),
+            run_id: "42".into(),
+            attempt: "1".into(),
+            os: "linux".into(),
+            jump_host: "100.64.0.7".into(),
+            jump_user: "kio-ci".into(),
+            known_hosts: route.join("known_hosts"),
+            identity_file: route.join("id"),
+            identity_out: route.join("identity.json"),
+            capability_file: route.join("capability"),
+            expected: None,
+            eval_bin: None,
+            candidate_bin: None,
+            fixture: None,
+            work_dir: None,
+            receipt: None,
+            eg2_evidence: None,
+        };
+        // The route root does not even exist; Client construction would fail.
+        assert_eq!(run(args), Ok(()));
     }
 
     #[test]

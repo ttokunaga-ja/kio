@@ -231,6 +231,17 @@ mod unix {
         schema: String,
         tuple: LeaseTuple,
         capability_sha256: String,
+        deadline_unix: u64,
+    }
+    /// A holder that has not finished by this age is treated as a lost runner.
+    /// The longest legitimate job is init 450 s + identity 90 s + start-ocr
+    /// 450 s + eval 600 s + tunnel 1300 s + finish 450 s (about 3350 s) plus
+    /// the short steps between phases; two hours leaves ample slack.
+    const LEASE_TTL_SECS: u64 = 7200;
+    fn now_unix() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
     }
     const LEASE_SCHEMA: &str = "kio.v1.local_gpu.lease/v1";
     const STATE_SCHEMA: &str = "kio.v1.local_gpu.dispatch-state/v1";
@@ -638,6 +649,26 @@ mod unix {
         }
     }
 
+    /// Clean the owner's containers, then remove exactly the lease record the
+    /// caller already authorized. The lease stays when cleanup cannot prove
+    /// the host clean.
+    fn release(
+        base: &StoreDirectory,
+        root: &StoreDirectory,
+        owner: &Request,
+        lease_bytes: &[u8],
+        controller: &mut impl FnMut(&Path, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        replace_state(root, owner, "finishing")?;
+        if let Err(e) = controller(root.path(), "cleanup") {
+            let _ = replace_state(root, owner, "unknown");
+            return Err(e);
+        }
+        replace_state(root, owner, "finished")?;
+        base.quarantine_then_remove(Path::new("lease.json"), lease_bytes, 65536)
+            .map_err(|_| "lease removal failed".to_string())
+    }
+
     fn handle(
         base: &StoreDirectory,
         request: &Request,
@@ -682,19 +713,40 @@ mod unix {
                 .contains_entry(Path::new("lease.json"))
                 .map_err(|_| "lease unavailable")?
             {
-                if let Ok((lease, _)) = private_json::<Lease>(base, "lease.json")
-                    && lease.schema == LEASE_SCHEMA
-                    && positive_decimal(&lease.tuple.run_id, 19)
-                    && positive_decimal(&lease.tuple.attempt, 10)
-                    && matches!(lease.tuple.os.as_str(), "linux" | "macos" | "windows")
+                let Ok((lease, lease_bytes)) = private_json::<Lease>(base, "lease.json") else {
+                    return Err("GPU lease is already held".into());
+                };
+                if lease.schema != LEASE_SCHEMA
+                    || !positive_decimal(&lease.tuple.run_id, 19)
+                    || !positive_decimal(&lease.tuple.attempt, 10)
+                    || !matches!(lease.tuple.os.as_str(), "linux" | "macos" | "windows")
                 {
+                    return Err("GPU lease is already held".into());
+                }
+                // A lost runner never sends finish. Past its deadline the
+                // owner's containers are cleaned by the existing controller
+                // cleanup; only a proven-clean host releases the lease.
+                let reclaimed = now_unix() > lease.deadline_unix && {
+                    let stale = Request {
+                        verb: "finish".into(),
+                        tuple: lease.tuple.clone(),
+                    };
+                    let stale_root = PathBuf::from("runs")
+                        .join(&stale.tuple.candidate)
+                        .join(&stale.tuple.run_id)
+                        .join(&stale.tuple.attempt)
+                        .join(&stale.tuple.os);
+                    retained_private_dir(base, &stale_root)
+                        .and_then(|root| release(base, &root, &stale, &lease_bytes, controller))
+                        .is_ok()
+                };
+                if !reclaimed {
                     let reply = serde_json::json!({
                         "attempt": lease.tuple.attempt, "code": "LEASE_HELD",
                         "os": lease.tuple.os, "run_id": lease.tuple.run_id,
                     });
                     return Err(format!("{reply}\n"));
                 }
-                return Err("GPU lease is already held".into());
             }
             if relative_present(base, &root_relative)? {
                 return Err("run root is create-only".into());
@@ -710,7 +762,7 @@ mod unix {
             write_new(
                 base,
                 "lease.json",
-                &serde_json::json!({"schema":LEASE_SCHEMA,"tuple":request.tuple,"capability_sha256":token_digest(capability)}),
+                &serde_json::json!({"schema":LEASE_SCHEMA,"tuple":request.tuple,"capability_sha256":token_digest(capability),"deadline_unix":now_unix() + LEASE_TTL_SECS}),
             )?;
             if let Err(e) = (|| {
                 controller(root.path(), "init")?;
@@ -726,7 +778,20 @@ mod unix {
             }
             return canonical(&serde_json::json!({"status":"ok"}));
         }
+        // Finish is idempotent: when no lease is held, or another job holds
+        // it, there is nothing for this job to release and nothing of another
+        // lane is touched.
+        if request.verb == "finish"
+            && !base
+                .contains_entry(Path::new("lease.json"))
+                .map_err(|_| "lease unavailable")?
+        {
+            return Ok(b"ok\n".to_vec());
+        }
         let (lease, lease_bytes) = private_json::<Lease>(base, "lease.json")?;
+        if request.verb == "finish" && lease.tuple != request.tuple {
+            return Ok(b"ok\n".to_vec());
+        }
         if lease.schema != LEASE_SCHEMA
             || lease.tuple != request.tuple
             || !same_capability(&lease.capability_sha256, capability)
@@ -780,22 +845,7 @@ mod unix {
             ) {
                 return Err("finish is forbidden in this phase".into());
             };
-            replace_state(&root, request, "finishing")?;
-            if let Err(e) = controller(root.path(), "cleanup") {
-                let _ = replace_state(&root, request, "unknown");
-                return Err(e);
-            };
-            replace_state(&root, request, "finished")?;
-            let (lease_check, lease_check_bytes) = private_json::<Lease>(base, "lease.json")?;
-            if lease_check.schema != LEASE_SCHEMA
-                || lease_check.tuple != request.tuple
-                || !same_capability(&lease_check.capability_sha256, capability)
-                || lease_check_bytes != lease_bytes
-            {
-                return Err("GPU lease changed before removal".into());
-            }
-            base.quarantine_then_remove(Path::new("lease.json"), &lease_bytes, 65536)
-                .map_err(|_| "lease removal failed".to_string())?;
+            release(base, &root, request, &lease_bytes, controller)?;
             return Ok(b"ok\n".to_vec());
         }
         let (before, action, after) = match (request.verb.as_str(), phase.as_str()) {
@@ -1054,6 +1104,78 @@ mod unix {
             }
         }
 
+        fn expire_lease(base: &StoreDirectory) {
+            let (mut lease, _) = private_json::<Lease>(base, "lease.json").unwrap();
+            lease.deadline_unix = 1;
+            base.write_atomic(
+                Path::new("lease.json"),
+                &canonical(&lease).unwrap(),
+                Publication::Replace,
+            )
+            .unwrap();
+        }
+        fn other_init(base: &StoreDirectory, calls: &mut Vec<String>) -> Result<Vec<u8>, String> {
+            let other = request(&format!("v1 init {} 99 2 windows", "a".repeat(40))).unwrap();
+            handle(base, &other, Some(&"c".repeat(64)), &mut |root, action| {
+                calls.push(format!("{action}:{}", root.display()));
+                Ok(())
+            })
+        }
+        #[test]
+        fn expired_lease_is_cleaned_and_reclaimed_by_the_next_init() {
+            let (_temp, base) = fixture();
+            init(&base, &mut Vec::new());
+            expire_lease(&base);
+            let mut calls = Vec::new();
+            other_init(&base, &mut calls).unwrap();
+            assert_eq!(calls.len(), 2);
+            assert!(calls[0].starts_with("cleanup:") && calls[0].ends_with("/12/1/linux"));
+            assert!(calls[1].starts_with("init:") && calls[1].ends_with("/99/2/windows"));
+            let (lease, _) = private_json::<Lease>(&base, "lease.json").unwrap();
+            assert_eq!(lease.tuple.run_id, "99");
+            assert!(lease.deadline_unix > now_unix());
+        }
+        #[test]
+        fn expired_lease_stays_when_stale_cleanup_fails() {
+            let (_temp, base) = fixture();
+            init(&base, &mut Vec::new());
+            expire_lease(&base);
+            let before = read_private_file_at(&base, "lease.json", 65536).unwrap();
+            let other = request(&format!("v1 init {} 99 2 windows", "a".repeat(40))).unwrap();
+            let error = handle(&base, &other, Some(&"c".repeat(64)), &mut |_, action| {
+                assert_eq!(action, "cleanup");
+                Err("cleanup cannot prove absence".into())
+            })
+            .unwrap_err();
+            assert_eq!(response_code(&error), Some("LEASE_HELD"));
+            assert_eq!(
+                read_private_file_at(&base, "lease.json", 65536).unwrap(),
+                before
+            );
+        }
+        #[test]
+        fn finish_is_idempotent_and_never_releases_another_jobs_lease() {
+            let (_temp, base) = fixture();
+            let cap = init(&base, &mut Vec::new());
+            let mut calls = Vec::new();
+            let mut finish = |base: &StoreDirectory, request: &Request, cap: &str| {
+                handle(base, request, Some(cap), &mut |_, action| {
+                    calls.push(action.to_owned());
+                    Ok(())
+                })
+            };
+            let mut foreign = req("finish");
+            foreign.tuple.run_id = "13".into();
+            assert_eq!(finish(&base, &foreign, &cap).unwrap(), b"ok\n");
+            assert!(base.contains_entry(Path::new("lease.json")).unwrap());
+            assert!(finish(&base, &req("finish"), &"0".repeat(64)).is_err());
+            assert!(base.contains_entry(Path::new("lease.json")).unwrap());
+            for _ in 0..2 {
+                assert_eq!(finish(&base, &req("finish"), &cap).unwrap(), b"ok\n");
+            }
+            assert!(!base.contains_entry(Path::new("lease.json")).unwrap());
+            assert_eq!(calls, ["cleanup"]);
+        }
         #[test]
         fn wrong_capability_or_tuple_cannot_invoke_controller() {
             let (_temp, base) = fixture();

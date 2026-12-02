@@ -202,6 +202,14 @@ jobs:
         run: |
           set -euo pipefail; test -n "$KIO_LAB_JUMP_HOST"; test "$KIO_LAB_JUMP_USER" = kio-ci
           "$KIO_ACCEPTANCE_TOOLS" local-client run --candidate "$CANDIDATE_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --os '${{ matrix.os }}' --jump-host "$KIO_LAB_JUMP_HOST" --jump-user "$KIO_LAB_JUMP_USER" --known-hosts "$KIO_ROUTE_DIR/known_hosts" --identity-file "$KIO_ROUTE_DIR/id" --identity-out "$KIO_ROUTE_DIR/kio-v1-local-identity.json" --capability-file "$KIO_ROUTE_DIR/kio-v1-local-capability" --expected "$RUNNER_TEMP/kio-v1-local-a08-expected.json" --eval-bin "$KIO_EVAL" --candidate-bin "$KIO_RELEASE_BIN" --fixture "$GITHUB_WORKSPACE/crates/kio-eval/acceptance-fixtures/v1/authenticated-local-public" --work-dir "$RUNNER_TEMP/kio-v1-local-a08-work" --receipt "$RUNNER_TEMP/kio-v1-local-a08-receipt.json" --eg2-evidence "$RUNNER_TEMP/kio-v1-local-eg2.json"
+      - name: Release this job's lease if it is still held
+        if: ${{ always() && steps.prepare.outcome != 'skipped' }}
+        env:
+          KIO_LAB_JUMP_HOST: ${{ vars.KIO_LAB_JUMP_HOST }}
+          KIO_LAB_JUMP_USER: ${{ vars.KIO_LAB_JUMP_USER }}
+        run: |
+          set -euo pipefail; test -n "$KIO_LAB_JUMP_HOST"; test "$KIO_LAB_JUMP_USER" = kio-ci
+          "$KIO_ACCEPTANCE_TOOLS" local-client cleanup --candidate "$CANDIDATE_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --os '${{ matrix.os }}' --jump-host "$KIO_LAB_JUMP_HOST" --jump-user "$KIO_LAB_JUMP_USER" --known-hosts "$KIO_ROUTE_DIR/known_hosts" --identity-file "$KIO_ROUTE_DIR/id" --identity-out "$KIO_ROUTE_DIR/kio-v1-local-identity.json" --capability-file "$KIO_ROUTE_DIR/kio-v1-local-capability"
       - name: Verify this OS published all local evidence
         run: |
           set -euo pipefail

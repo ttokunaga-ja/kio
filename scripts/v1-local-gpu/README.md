@@ -45,6 +45,20 @@ remote `init` and sends it to the dispatcher on standard input. A lost reply
 leaves the client with the capability needed for authenticated `finish`.
 `finish` removes the lease after cleanup proves the exact OCR project absent,
 including exited containers. A failed cleanup preserves the lease as unknown.
+`finish` is idempotent: with no lease held, or a lease held by another job,
+it answers `ok` and changes nothing. The workflow therefore ends with an
+`always()` step (`local-client cleanup`) that sends `finish` with the
+capability file from `prepare`, even after the main helper was killed; it does
+nothing when `prepare` never wrote that file.
+
+`init` writes `deadline_unix` into `lease.json` (two hours, above the sum of
+the helper's phase limits). If a runner is lost and never finishes, the next
+`init` after that deadline runs the existing `cleanup` for the stale owner's
+run root and removes the lease only when that cleanup succeeds; otherwise it
+still reports `LEASE_HELD`. A lease before its deadline is never reclaimed,
+and other verbs still require the exact tuple and capability. Deploying this
+change replaces `kio-acceptance-tools` on both hosts while no lease is held;
+`lease.json` without `deadline_unix` is not accepted.
 
 Before starting, the controller proves the OCR project absent and captures an
 immutable private GPU baseline. It checks the GPU UUID and total memory,

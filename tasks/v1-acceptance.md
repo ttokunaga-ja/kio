@@ -17,7 +17,7 @@
 
 各 OS で候補 package を照合し、GPU リース取得前に独立した runner 上の作業領域で CPU の EG2 を実行する。公開テキストと PNG のオフライン索引、検索、画像 open、再構築、native producer と台帳 0 を確認する。モデルの初回インストールには公開配布元への到達が必要。OCR 側は TLS トンネルで HTTP 200 を確認し、実 OCR の正規化、検索、grant の取り消しと台帳 0 を検証する。
 
-EG2 の成功記録はバイナリ・fixture・プロファイルを結び付ける。OCR 側がこの記録と実測 service identity を照合し、両方のツールを含む `kio.acceptance.receipt/v4` を OS ごとに 1 件作る。OCR と EG2 は別の作業領域を使う。Workflow は expected・receipt・EG2 記録・初期 identity・OCR 観測の存在を各 OS で検査し、リース回収も成功して初めて合格する。
+EG2 の成功記録はバイナリ・fixture・プロファイルを結び付ける。OCR 側がこの記録と実測 service identity を照合し、両方のツールを含む `kio.acceptance.receipt/v4` を OS ごとに 1 件作る。OCR と EG2 は別の作業領域を使う。Workflow は expected・receipt・EG2 記録・初期 identity・OCR 観測の存在を各 OS で検査し、リース回収も成功して初めて合格する。回収は `always()` の独立 step（`local-client cleanup`、`finish` は冪等）でも行い、runner 消失で finish が届かない場合は lease の期限（2 時間）後の次の init が、旧所有者の cleanup 成功を条件に回収する。
 
 ## 外部資源の読み取り確認
 
