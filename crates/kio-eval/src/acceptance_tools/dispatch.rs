@@ -35,10 +35,6 @@ const ERROR_CODES: &[(&str, &str)] = &[
     ),
     ("installed source hash differs", "DEPLOYMENT_INPUT_MISMATCH"),
     (
-        "installed shared GPU query hash differs",
-        "DEPLOYMENT_INPUT_MISMATCH",
-    ),
-    (
         "tools executable differs from deployment",
         "DEPLOYMENT_INPUT_MISMATCH",
     ),
@@ -146,8 +142,7 @@ mod protocol_tests {
 #[cfg(unix)]
 mod unix {
     use super::super::route_preflight::{
-        FIXED_SOURCES, MAX_BINARY_BYTES, MAX_FIXED_BYTES, SCHEMA, checked_digest, checked_open,
-        valid_sha,
+        Deployment, HOST_HELPER, checked_digest, checked_open, valid_sha,
     };
     use super::{Args, positive_decimal};
     use kio_core::{
@@ -173,45 +168,7 @@ mod unix {
     const ROOT: &str = "/var/lib/kio-v1-local/state";
     const SOURCE: &str = "/var/lib/kio-v1-local/source";
     const MAINTENANCE_LOCK: &str = "/var/lib/kio-v1-local/maintenance.lock";
-    const SHARED_GPU_QUERY: &str = "/var/lib/kio-v1-local/shared-gpu-count";
-    const SHARED_GPU_QUERY_SOURCE: &str = "scripts/v1-local-gpu/host/shared-gpu-count";
-    #[derive(Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct Deployment {
-        schema: String,
-        candidate: String,
-        repo_rel: String,
-        tools_binary_sha256: String,
-        #[serde(deserialize_with = "unique_sources")]
-        sources: std::collections::BTreeMap<String, String>,
-    }
-    fn unique_sources<'de, D>(
-        deserializer: D,
-    ) -> Result<std::collections::BTreeMap<String, String>, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use serde::de::{Error, MapAccess, Visitor};
-        struct Sources;
-        impl<'de> Visitor<'de> for Sources {
-            type Value = std::collections::BTreeMap<String, String>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("deployment source digests with unique paths")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut sources = Self::Value::new();
-                while let Some((path, digest)) = map.next_entry()? {
-                    if sources.insert(path, digest).is_some() {
-                        return Err(A::Error::custom("duplicate deployment source path"));
-                    }
-                }
-                Ok(sources)
-            }
-        }
-        deserializer.deserialize_map(Sources)
-    }
+    const HOST_ROOT: &str = "/var/lib/kio-v1-local";
 
     #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
     struct LeaseTuple {
@@ -494,8 +451,8 @@ mod unix {
         Ok(())
     }
 
-    fn deployment() -> Result<Deployment, String> {
-        let p = Path::new(SOURCE).join("scripts/v1-local-gpu/deployment.json");
+    fn deployment(root: &Path, candidate: &str) -> Result<Deployment, String> {
+        let p = root.join("source/scripts/v1-local-gpu/deployment.json");
         require_root_owned(&p)?;
         let mut b = Vec::new();
         checked_open(&p, 65536)?
@@ -507,39 +464,15 @@ mod unix {
         }
         let d: Deployment =
             serde_json::from_slice(&b).map_err(|_| "deployment is not JSON".to_string())?;
-        if d.schema != SCHEMA
-            || d.repo_rel != "../.."
-            || !valid_sha(&d.candidate, 40)
-            || !valid_sha(&d.tools_binary_sha256, 64)
-            || d.sources.len() != FIXED_SOURCES.len()
-        {
-            return Err("deployment contract differs".into());
-        }
-        for s in FIXED_SOURCES {
-            let h = d.sources.get(*s).ok_or("deployment source list differs")?;
-            let path = Path::new(SOURCE).join(s);
-            require_root_owned(&path)?;
-            if !valid_sha(h, 64) || checked_digest(&path, MAX_FIXED_BYTES)? != *h {
-                return Err("installed source hash differs".into());
-            }
-        }
-        let query = Path::new(SHARED_GPU_QUERY);
-        require_root_owned(query)?;
-        let query_hash = d
-            .sources
-            .get(SHARED_GPU_QUERY_SOURCE)
-            .ok_or("shared GPU query is not in the deployment")?;
-        if checked_digest(query, MAX_FIXED_BYTES)? != *query_hash {
-            return Err("installed shared GPU query hash differs".into());
-        }
-        let exe = env::current_exe().map_err(|_| "cannot locate tools executable".to_string())?;
-        let expected = Path::new(SOURCE).join("scripts/v1-local-gpu/kio-acceptance-tools");
-        require_root_owned(expected.as_path())?;
-        if exe != expected || checked_digest(&exe, MAX_BINARY_BYTES)? != d.tools_binary_sha256 {
-            return Err("tools executable differs from deployment".into());
-        }
+        d.validate(candidate)?;
         Ok(d)
     }
+    fn installed_digest(root: &Path, relative: &str, limit: u64) -> Result<String, String> {
+        let path = root.join(relative);
+        require_root_owned(&path)?;
+        checked_digest(&path, limit)
+    }
+
     fn controller_error(action: &str, status: Option<i32>) -> &'static str {
         match (action, status) {
             (_, Some(42)) => "GPU sample unavailable",
@@ -600,10 +533,13 @@ mod unix {
         let maintenance = Path::new(MAINTENANCE_LOCK);
         require_root_owned(maintenance)?;
         let _maintenance = maintenance_gate(maintenance, 0, unsafe { libc::getegid() })?;
-        let d = deployment()?;
-        if request.tuple.candidate != d.candidate {
-            return Err("candidate is not installed deployment".into());
+        let root = Path::new(HOST_ROOT);
+        let d = deployment(root, &request.tuple.candidate)?;
+        let exe = env::current_exe().map_err(|_| "cannot locate tools executable".to_string())?;
+        if exe != root.join(HOST_HELPER) {
+            return Err("tools executable differs from deployment".into());
         }
+        d.verify_files(|path, limit| installed_digest(root, path, limit))?;
         let base = verify_private_directory(Path::new(ROOT))
             .map_err(|_| "private dispatcher root is unavailable".to_string())?;
         let response = handle(&base, &request, Some(&supplied), &mut invoke)?;
@@ -1080,12 +1016,159 @@ mod unix {
         fn deployment_format_allows_whitespace_but_refuses_duplicate_source_paths() {
             let flexible = r#"{
                 "sources": {"file": "digest"}, "candidate": "abc",
-                "repo_rel": "../..", "schema": "schema", "tools_binary_sha256": "digest"
+                "schema": "schema", "host_artifact_sha256": "digest"
             }"#;
             assert!(serde_json::from_str::<Deployment>(flexible).is_ok());
             let duplicate =
                 flexible.replace(r#""file": "digest""#, r#""file": "old", "file": "digest""#);
             assert!(serde_json::from_str::<Deployment>(&duplicate).is_err());
+        }
+
+        #[test]
+        fn manifest_only_update_switches_the_accepted_candidate() {
+            let (_temp, base) = fixture();
+            let manifest = Path::new("deployment.json");
+            let first = "a".repeat(40);
+            let second = "b".repeat(40);
+            let mut sources = std::collections::BTreeMap::new();
+            for (path, limit) in Deployment::files() {
+                let path = Path::new(path);
+                if let Some(parent) = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                {
+                    base.create_directory_all(parent).unwrap();
+                }
+                base.write_atomic(path, b"payload", Publication::CreateOnly)
+                    .unwrap();
+                sources.insert(
+                    path.to_str().unwrap().to_owned(),
+                    checked_digest(&base.path().join(path), limit).unwrap(),
+                );
+            }
+
+            let old = Deployment::new(&first, sources.clone()).unwrap();
+            let new = Deployment::new(&second, sources.clone()).unwrap();
+            let old = serde_json::to_vec(&old).unwrap();
+            let new = serde_json::to_vec(&new).unwrap();
+            let read = || {
+                serde_json::from_slice::<Deployment>(&fs::read(base.path().join(manifest)).unwrap())
+                    .unwrap()
+            };
+            let verify = |d: &Deployment| {
+                let (mut reads, mut query_reads) = (0, 0);
+                d.verify_files(|path, limit| {
+                    reads += 1;
+                    query_reads += usize::from(path == "shared-gpu-count");
+                    checked_digest(&base.path().join(path), limit)
+                })?;
+                assert_eq!((reads, query_reads), (6, 1));
+                Ok::<(), String>(())
+            };
+
+            base.write_atomic(manifest, &old, Publication::CreateOnly)
+                .unwrap();
+            assert_eq!(
+                read().validate(&second),
+                Err("candidate is not installed deployment".into())
+            );
+            read().validate(&first).unwrap();
+            verify(&read()).unwrap();
+            base.write_atomic(manifest, &new, Publication::Replace)
+                .unwrap();
+            assert_eq!(
+                read().validate(&first),
+                Err("candidate is not installed deployment".into())
+            );
+            read().validate(&second).unwrap();
+            verify(&read()).unwrap();
+
+            let query = Path::new("shared-gpu-count");
+            base.write_atomic(query, b"changed", Publication::Replace)
+                .unwrap();
+            read().validate(&second).unwrap();
+            assert!(
+                verify(&read()).is_err(),
+                "matching manifest digest with corrupt payload"
+            );
+            base.write_atomic(manifest, &old, Publication::Replace)
+                .unwrap();
+            read().validate(&first).unwrap();
+            assert!(
+                verify(&read()).is_err(),
+                "mixed old manifest and new payload"
+            );
+            base.write_atomic(query, b"payload", Publication::Replace)
+                .unwrap();
+            verify(&read()).unwrap();
+
+            fs::remove_file(base.path().join(query)).unwrap();
+            std::os::unix::fs::symlink(base.path().join(HOST_HELPER), base.path().join(query))
+                .unwrap();
+            assert!(verify(&read()).is_err());
+            assert!(installed_digest(base.path(), "shared-gpu-count", 4096).is_err());
+        }
+
+        #[test]
+        fn deployment_rejects_missing_extra_and_unbound_paths() {
+            let candidate = "a".repeat(40);
+            let sources: std::collections::BTreeMap<String, String> = Deployment::files()
+                .map(|(path, _)| (path.into(), "0".repeat(64)))
+                .collect();
+            for invalid in [
+                sources
+                    .iter()
+                    .skip(1)
+                    .map(|(p, h)| (p.clone(), h.clone()))
+                    .collect(),
+                sources
+                    .iter()
+                    .map(|(p, h)| (p.clone(), h.clone()))
+                    .chain([("extra".into(), "0".repeat(64))])
+                    .collect(),
+                sources
+                    .iter()
+                    .skip(1)
+                    .map(|(p, h)| (p.clone(), h.clone()))
+                    .chain([("wrong".into(), "0".repeat(64))])
+                    .collect(),
+            ] {
+                assert!(
+                    Deployment::new(&candidate, invalid)
+                        .unwrap()
+                        .validate(&candidate)
+                        .is_err()
+                );
+            }
+            let mut unbound =
+                serde_json::to_value(Deployment::new(&candidate, sources).unwrap()).unwrap();
+            unbound["host_artifact_sha256"] = serde_json::json!("1".repeat(64));
+            let d: Deployment = serde_json::from_value(unbound).unwrap();
+            assert_eq!(
+                d.validate(&candidate),
+                Err("deployment contract differs".into())
+            );
+        }
+
+        #[test]
+        fn installed_path_rejects_non_root_owners_and_writable_ancestors() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let (_temp, base) = fixture();
+            let leaf = base.path().join("fixture");
+            fs::write(&leaf, b"fixture").unwrap();
+            if unsafe { libc::geteuid() } != 0 {
+                assert_eq!(
+                    require_root_owned(&leaf),
+                    Err("deployment path is not root controlled".into())
+                );
+            }
+            fs::set_permissions(base.path(), fs::Permissions::from_mode(0o777)).unwrap();
+            assert_eq!(
+                require_root_owned(&leaf),
+                Err("deployment path is not root controlled".into())
+            );
+            fs::set_permissions(base.path(), fs::Permissions::from_mode(0o700)).unwrap();
         }
 
         #[test]
@@ -1295,9 +1378,9 @@ mod unix {
 
             let (temp, _) = fixture();
             let gpu = temp.path().join("scripts/v1-local-gpu");
-            fs::create_dir_all(gpu.join("host")).unwrap();
+            fs::create_dir_all(&gpu).unwrap();
             let helper = gpu.join("kio-acceptance-tools");
-            let query = gpu.join("host/shared-gpu-count");
+            let query = temp.path().join("shared-gpu-count");
             for path in [&helper, &query] {
                 fs::write(path, b"fixture").unwrap();
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1311,7 +1394,7 @@ mod unix {
                 .split_once("# End bootstrap payload validation.")
                 .unwrap();
             let shell = format!(
-                "set -euo pipefail\nsource=$1\nquery_source=$2\n\
+                "set -euo pipefail\nsource=$1\nquery=$2\n\
                  die() {{ echo \"$*\" >&2; exit 1; }}\n\
                  trusted_path() {{ [[ -f $1 && ! -L $1 ]]; }}\n{preflight}"
             );
@@ -1361,6 +1444,7 @@ esac
 [ "$1 $2" = "--config /opt/kio-v1-local/docker-cli" ] || exit 42
 shift 2
 case "$*" in
+  'compose --env-file /dev/null --project-name fixture --file compose.yaml config') exit 0 ;;
   'ps -a --filter label=com.docker.compose.project=kio-v1-local-gpu-ocr -q')
     case "$KIO_FIXTURE_DOCKER" in
       empty|shared-cleanup|broken-cleanup) exit 0 ;;
@@ -1410,6 +1494,7 @@ esac
                     r#"cleanup_project "$OCR_PROJECT" "$ROOT/missing-compose.yaml""#,
                     Some("cannot inspect Docker"),
                 ),
+                ("compose", "compose fixture compose.yaml config", None),
                 ("foreign", "gpu_guard", Some("unrelated container")),
                 ("shared", "gpu_guard", Some("shared Docker GPU container")),
                 ("shared-cleanup", "cleanup", None),

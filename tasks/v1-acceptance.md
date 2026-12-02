@@ -6,7 +6,7 @@
 
 1. [受入ホストの構築](../scripts/v1-local-gpu/README.md#受入ホストの構築)に従って、初期構築用 helper と共有 GPU 照会を root 管理で配置する。初期構築時の候補未配置は、2 段 SSH の `DEPLOYMENT_MISSING` で確認する。GPU 経路の構築・変更時は [GPU 受入](../.github/workflows/v1-local-acceptance.yml) の `operation=route-probe` で、両台への Windows TCP 22 と WSL ホスト鍵の照合、および許可外の経路が到達不能であることを確認する。この診断は有料 provider・台帳の準備に先行できる。
 2. `main` の完全な 40 桁 SHA を候補にし、同じ SHA の `ci.yml` の push run が成功したことを確かめる。
-3. F4 の前に両台へ同じ候補の dispatcher と固定 OCR 入力を配置する。[候補の固定入力と配置](../scripts/v1-local-gpu/README.md#candidate-bound-deployment-proposal)に従い、D-20261121-05 のホスト選択と固定 OCR image の用意を行う。有料レーンの確認は [provider 予算台帳](acceptance/provider-budget.md) に従う。
+3. F4 の前に両台へ同じ候補と `host_artifact_sha256` を配置する。前の配置と digest が同じ場合は、保守ロック下でリースの不在と配置済み 6 ファイルを照合し、manifest だけを置換する。[候補の固定入力と配置](../scripts/v1-local-gpu/README.md#candidate-bound-deployment-proposal)に従い、D-20261121-05 のホスト選択と固定 OCR image の用意を行う。有料レーンの確認は [provider 予算台帳](acceptance/provider-budget.md) に従う。
 4. `main` を ref とし、[ネイティブ受入](../.github/workflows/v1-acceptance.yml) を `candidate_sha` で実行する。3 OS の候補 package が発行された完了済み run の ID を、有料受入の `package_run_id` に渡す。GPU 受入と最終集約はネイティブ run の全件成功を必要とする。A12 は独立に再ビルドしたアーカイブも検証する。
 5. [provider 受入](../.github/workflows/v1-provider-acceptance.yml) は `operation=run`、`campaign_id`、`candidate_sha`、`package_run_id` を使う。[GPU 受入](../.github/workflows/v1-local-acceptance.yml) は `operation=run` と同じ `candidate_sha`・`package_run_id` を使う。台帳の予約は失敗・結果不明も消費として扱う。
 6. [最終集約](../.github/workflows/v1-acceptance-verify.yml) を `main` から、受入時と同じ `candidate_sha` で実行する。dispatch 先の `main` の SHA で通常 CI が成功していることを確認する。成功 run が一意なら自動で選ぶ。複数ある場合は該当する `ci_run_id`、`native_run_id`、`provider_run_id`、`local_run_id` を指定する。集約成功と 51 件の受領書、候補 SHA、使用した run ID とパッケージを記録する。
@@ -58,6 +58,6 @@ EG2 の成功記録はバイナリ・fixture・プロファイルを結び付け
    - Windows の `kio-ci` と制限付き転送、WSL の `kio-test`・forced command・専用 rootless Docker/GPU を両台で確認する。
    - 接続先の WSL が稼働し、空き VRAM が 6,269 MiB 以上あり、Windows・WSL の他ワークロードが GPU を使用していないことを管理者が確認する。受入コントローラは専用 Docker 内の他コンテナ、共有 Docker の稼働中 DeviceRequests 件数、ホスト全体の VRAM を検査する。
 
-初期構築では OIDC/grant、固定 host key、Windows の制限付き forwarding、WSL の forced command と候補未配置時の拒否、既存管理者経路の維持を確かめる。F4 前には選んだホストの候補に束縛された deployment を照合する。GitHub の dispatch 権限を持つ主体も再確認する。main 専用 Environment の branch 制限と、dispatch できる利用者の権限は別に確かめる。整理後の候補 SHA から、移管済みの OCR 設定を含む deployment を生成する。[候補の固定入力と配置の手順](../scripts/v1-local-gpu/README.md#candidate-bound-deployment-proposal) に従う。
+初期構築では OIDC/grant、固定 host key、Windows の制限付き forwarding、WSL の forced command と候補未配置時の拒否、既存管理者経路の維持を確かめる。F4 前には両台の `candidate` と `host_artifact_sha256` が同じ proposal に一致することを照合する。GitHub の dispatch 権限を持つ主体も再確認する。main 専用 Environment の branch 制限と、dispatch できる利用者の権限は別に確かめる。整理後の候補 SHA から、移管済みの OCR 設定を含む deployment を生成する。[候補の固定入力と配置の手順](../scripts/v1-local-gpu/README.md#candidate-bound-deployment-proposal) に従う。
 
 確認結果は `scratch/reports/f4/external-status.md` に、8 件を実行できるか、項目番号ごとの状態と根拠、利用者が決めたホスト、必要な対応と担当を記録する。
