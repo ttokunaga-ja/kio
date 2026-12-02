@@ -57,7 +57,7 @@ docker() {
     --config /opt/kio-v1-local/docker-cli "$@"
 }
 
-compose() { docker compose --project-name "$1" --file "$2" "${@:3}"; }
+compose() { docker compose --env-file /dev/null --project-name "$1" --file "$2" "${@:3}"; }
 project_ids() {
   local ids
   ids=$(docker ps "$@" -q) || die "cannot inspect Docker project state"

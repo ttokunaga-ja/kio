@@ -73,7 +73,6 @@ host_key=/etc/ssh/ssh_host_ed25519_key
 legacy_config=/etc/ssh/sshd_config
 legacy_deny=/etc/ssh/sshd_config.d/00-kio-v1-local-deny.conf
 query=$homes/shared-gpu-count
-query_source=$source/scripts/v1-local-gpu/host/shared-gpu-count
 query_rule=/etc/sudoers.d/kio-v1-local-shared-gpu
 query_config=/etc/kio-v1-local-shared-gpu-socket
 maintenance=$homes/maintenance.lock
@@ -195,9 +194,6 @@ check_lease() {
 }
 [[ ! -L $state ]] || die "Unexpected symlink at the acceptance state directory."
 check_lease
-if [[ ! -e $maintenance && ! -L $maintenance ]] && systemctl is-active --quiet "$ssh_unit"; then
-  die "Drain and take the pre-lock dedicated SSH endpoint offline before migration."
-fi
 take_maintenance_gate() {
   trusted_path "$maintenance"
   [[ -f $maintenance ]] || die "Expected a regular maintenance lock file."
@@ -244,7 +240,7 @@ for tool in docker dockerd dockerd-rootless.sh containerd runc; do
   [[ -x $engine/$tool ]] || die "Missing rootless Docker bundle member: $tool."
 done
 # Begin bootstrap payload validation.
-for executable in "$source/scripts/v1-local-gpu/kio-acceptance-tools" "$query_source"; do
+for executable in "$source/scripts/v1-local-gpu/kio-acceptance-tools" "$query"; do
   [[ -f $executable && -x $executable ]] || die "Missing reviewed bootstrap executable: $executable"
   trusted_path "$executable"
 done
@@ -255,10 +251,132 @@ account_sessions() {
   loginctl list-sessions --no-legend --no-pager |
     awk -v id="$uid" '$2 == id {print "session", $1}'
 }
+process_group() {
+  awk -F: '$1 == "0" && $2 == "" {print $3; found++} END {exit !(found == 1)}' "/proc/$1/cgroup"
+}
+check_dedicated_unit() {
+  local ctl=$1 unit=$2 service=$3 prefix=$4 active=$5 fragment dropins pid group membership reload kill_mode load
+  load=$("$ctl" show "$unit" -p LoadState --value) || return 1
+  fragment=$("$ctl" show "$unit" -p FragmentPath --value) || return 1
+  dropins=$("$ctl" show "$unit" -p DropInPaths --value) || return 1
+  [[ -z $dropins ]] || return 1
+  if [[ $load == not-found && -z $fragment && ! -e $service && ! -L $service ]] && ! "$active"; then
+    return 0
+  fi
+  # Ubuntu may report the /etc/xdg/systemd/user alias for the same root-managed unit.
+  [[ $load == loaded &&
+     ( $fragment == "$service" || ( $ctl == userctl && $fragment == "/etc/xdg/systemd/user/$unit" ) ) &&
+     $(realpath -e -- "$fragment") == "$service" ]] || return 1
+  (trusted_path "$service") || return 1
+  if "$active"; then
+    reload=$("$ctl" show "$unit" -p NeedDaemonReload --value) || return 1
+    kill_mode=$("$ctl" show "$unit" -p KillMode --value) || return 1
+    pid=$("$ctl" show "$unit" -p MainPID --value) || return 1
+    group=$("$ctl" show "$unit" -p ControlGroup --value) || return 1
+    [[ $reload == no && $kill_mode == control-group && $pid =~ ^[1-9][0-9]*$ &&
+       ( $group == "$prefix/$unit" || ( $ctl == userctl && $group == "$prefix/app.slice/$unit" ) ) ]] || return 1
+    membership=$(process_group "$pid") || return 1
+    [[ $membership == "$group" || $membership == "$group/"* ]] || return 1
+  fi
+}
+check_dedicated_units() {
+  local expected=inactive
+  if $ssh_active; then expected=active; fi
+  [[ $(systemctl show "$ssh_unit" -p ActiveState --value) == "$expected" ]] || return 1
+  check_dedicated_unit systemctl "$ssh_unit" "$ssh_service" /system.slice "$ssh_active" ||
+    { printf 'Unverified dedicated SSH unit.\n' >&2; return 1; }
+  if [[ -n $manager_pid ]]; then
+    expected=inactive
+    if $docker_active; then expected=active; fi
+    [[ $(userctl show "$docker_unit" -p ActiveState --value) == "$expected" ]] || return 1
+    check_dedicated_unit userctl "$docker_unit" "$docker_service" "$manager_group" "$docker_active" ||
+      { printf 'Unverified dedicated Docker unit.\n' >&2; return 1; }
+  fi
+}
+stop_dedicated_units() {
+  local containers
+  check_dedicated_units || return 1
+  if $ssh_active; then
+    ssh_changed=true
+    systemctl stop "$ssh_unit" || return 1
+  fi
+  if $docker_active; then
+    containers=$(as_user timeout 10 "${docker[@]}" ps --all --filter status=running \
+      --filter status=paused --filter status=restarting --quiet) ||
+      { printf 'Cannot inspect dedicated Docker containers.\n' >&2; return 1; }
+    [[ -z $containers ]] ||
+      { printf 'Dedicated Docker has running, paused or restarting containers without a lease.\n' >&2; return 1; }
+    docker_changed=true
+    userctl stop "$docker_unit" || return 1
+  fi
+}
+manager_process() {
+  local pid=$1 parent=$2 command=$3 membership executable manager_executable executor=/usr/lib/systemd/systemd-executor
+  [[ -n $manager_pid ]] || return 1
+  if [[ $pid != "$manager_pid" ]]; then
+    [[ $parent == "$manager_pid" && $command == '(sd-pam)' ]] || return 1
+    executable=$(stat -Lc '%d:%i' "/proc/$pid/exe") || return 2
+    manager_executable=$(stat -Lc '%d:%i' "/proc/$manager_pid/exe") || return 2
+    # Newer systemd versions spawn the PAM helper from systemd-executor.
+    if [[ $executable != "$manager_executable" ]]; then
+      [[ -f $executor ]] || return 1
+      (trusted_path "$executor") || return 2
+      manager_executable=$(stat -Lc '%d:%i' "$executor") || return 2
+      [[ $executable == "$manager_executable" ]] || return 1
+    fi
+  fi
+  membership=$(process_group "$pid") || return 2
+  [[ $membership == "$manager_group/init.scope" ]]
+}
+manager_other_activity() {
+  local allow_manager=$1 root="/sys/fs/cgroup$manager_group" groups group pids pid process status parent command
+  if [[ ! -d $root ]]; then
+    [[ $(systemctl show "$manager_unit" -p ActiveState --value) == inactive ]]
+    return $?
+  fi
+  groups=$(find "$root" -type d) || return 1
+  while IFS= read -r group; do
+    pids=$(cat "$group/cgroup.procs") || return 1
+    if [[ $group == "$root/init.scope" ]] && "$allow_manager"; then
+      for pid in $pids; do
+        process=$(ps -p "$pid" -o ppid=,comm=) || return 1
+        read -r parent command <<< "$process"
+        status=0
+        manager_process "$pid" "$parent" "$command" || status=$?
+        case $status in
+          0) ;;
+          1) printf 'process %s %s
+' "$pid" "$command" ;;
+          *) return 1 ;;
+        esac
+      done
+    elif [[ -n $pids || ( $group != "$root" && $group != "$root/init.scope" && $group != *.slice ) ]]; then
+      printf 'manager cgroup %s (processes: %s)
+' "$group" "$pids"
+    fi
+  done <<< "$groups"
+}
 account_activity() {
-  account_sessions &&
-  ps -eo ruid=,euid=,pid=,tty=,comm= |
-    awk -v id="$uid" '$1 == id || $2 == id {print "process", $3, $4, $5}'
+  local allow_manager=$1 processes pid parent command status
+  account_sessions || return 1
+  processes=$(ps -eo ruid=,euid=,pid=,ppid=,comm= |
+    awk -v id="$uid" '$1 == id || $2 == id {print $3, $4, $5}') || return 1
+  while read -r pid parent command; do
+    [[ -n $pid ]] || continue
+    if "$allow_manager"; then
+      status=0
+      manager_process "$pid" "$parent" "$command" || status=$?
+      case $status in
+        0) continue ;;
+        1) ;;
+        *) return 1 ;;
+      esac
+    fi
+    printf 'process %s %s\n' "$pid" "$command"
+  done <<< "$processes"
+  if $manager_restart && [[ -n $manager_pid ]]; then
+    manager_other_activity "$allow_manager" || return 1
+  fi
 }
 signal_account() {
   local signal=$1 selection status
@@ -271,7 +389,7 @@ signal_account() {
 wait_account_idle() {
   local activity attempt
   for ((attempt=0; attempt<=$1; attempt++)); do
-    activity=$(account_activity) || return 2
+    activity=$(account_activity false) || return 2
     if [[ -z $activity ]]; then return 0; fi
     if (( attempt < $1 )); then sleep 1; fi
   done
@@ -280,23 +398,23 @@ wait_account_idle() {
 }
 drain_account() {
   local activity sessions status=0
-  activity=$(account_activity) || return 1
+  activity=$(account_activity true) ||
+    { printf 'Cannot inspect kio-test sessions, processes or cgroups.\n' >&2; return 1; }
   if [[ -z $activity ]]; then return 0; fi
   printf 'Existing kio-test activity:\n%s\n' "$activity" >&2
   if ! $terminate_kio_test; then
-    printf 'Setup refused: kio-test is active. Use --terminate-kio-test to end its sessions and processes.\n' >&2
+    printf 'Setup refused: use --terminate-kio-test to end remaining kio-test activity.\n' >&2
     return 1
   fi
-  managed=true
+  manager_changed=true
   if ! loginctl terminate-user "$user"; then
     sessions=$(account_sessions) || return 1
-    if [[ -n $sessions ]]; then return 1; fi
+    [[ -z $sessions ]] || return 1
   fi
-  signal_account TERM
+  signal_account TERM || return 1
   wait_account_idle 10 || status=$?
-  if (( status == 0 )); then return 0; fi
   if (( status != 1 )); then return "$status"; fi
-  signal_account KILL
+  signal_account KILL || return 1
   wait_account_idle 5
 }
 
@@ -310,15 +428,6 @@ if getent passwd "$user" > "$tmp/account"; then
   [[ $(getent group "$user" | cut -d: -f4) =~ ^(kio-test)?$ &&
      $(getent passwd | awk -F: -v uid="$uid" -v gid="$gid" '$3 == uid || $4 == gid {print $1}') == "$user" ]] ||
     die "The kio-test UID and primary group must belong only to kio-test."
-  password_before=$(/usr/bin/passwd -S "$user" | awk '{print $2}')
-  password_age=$(getent shadow "$user" | cut -d: -f3)
-  [[ $password_age =~ ^[0-9]*$ ]] || die "Cannot classify the password change date."
-  [[ $password_before =~ ^(L|P|NP)$ ]] || die "Cannot classify existing kio-test password state."
-  activity=$(account_activity) || die "Cannot inspect kio-test sessions and processes."
-  if [[ -n $activity ]] && ! $terminate_kio_test; then
-    printf 'Existing kio-test activity:\n%s\n' "$activity" >&2
-    die "kio-test is active; supply --terminate-kio-test to end its sessions and processes."
-  fi
   if runuser -u "$user" -- test -w "$shared_socket"; then
     die "kio-test can write the shared Docker socket. Revoke its access and end old sessions before setup."
   fi
@@ -497,6 +606,26 @@ Restart=on-failure
 WantedBy=default.target
 UNIT
 
+# Acquire the gate before termination, even on an explicitly authorized rerun.
+if [[ ! -e $maintenance && ! -L $maintenance ]]; then
+  if systemctl is-active --quiet "$ssh_unit"; then
+    die "Drain and take the pre-lock dedicated SSH endpoint offline before migration."
+  fi
+  (set -o noclobber; : > "$maintenance") 2>/dev/null || true
+fi
+take_maintenance_gate
+
+if $have_account; then
+  [[ $(getent passwd "$user") == "$(cat "$tmp/account")" ]] ||
+    die "The acceptance account changed during preflight. Retry setup."
+  password_before=$(/usr/bin/passwd -S "$user" | awk '{print $2}')
+  password_age=$(getent shadow "$user" | cut -d: -f3)
+  [[ $password_age =~ ^[0-9]*$ ]] || die "Cannot classify the password change date."
+  [[ $password_before =~ ^(L|P|NP)$ ]] || die "Cannot classify existing kio-test password state."
+elif getent passwd "$user" >/dev/null; then
+  die "The acceptance account appeared during preflight. Retry setup."
+fi
+
 backup=$(mktemp -d /var/backups/kio-v1-local.XXXXXXXX)
 printf 'Backup: %s\n' "$backup"
 printf '%s\n' "$mount_plan" > "$backup/windows-mounts"
@@ -507,7 +636,7 @@ if [[ -e $cdi_dir || -L $cdi_dir ]]; then
 else
   touch "$backup/wsl-cdi-absent"
 fi
-paths=("$legacy_deny" "$query" "$query_rule" "$query_config" "$ssh_config" "$keys" "$ssh_service" "$docker_service" "$dockerd_config" "$toolkit/nvidia-ctk" "$toolkit/nvidia-cdi-hook")
+paths=("$legacy_deny" "$query_rule" "$query_config" "$ssh_config" "$keys" "$ssh_service" "$docker_service" "$dockerd_config" "$toolkit/nvidia-ctk" "$toolkit/nvidia-cdi-hook")
 manager_policy_dir=
 manager_policy_created_dir=false
 manager_policy_changed=false
@@ -534,15 +663,36 @@ done
 systemctl is-enabled "$ssh_unit" > "$backup/ssh-enabled" 2>/dev/null || true
 systemctl is-active "$ssh_unit" > "$backup/ssh-active" 2>/dev/null || true
 case $(cat "$backup/ssh-enabled") in ''|not-found|disabled|enabled) ;; *) die "Unexpected dedicated SSH unit state." ;; esac
-case $(cat "$backup/ssh-active") in inactive|active) ;; *) die "Dedicated SSH is transitioning." ;; esac
+case $(cat "$backup/ssh-active") in
+  active) ssh_active=true ;;
+  inactive) ssh_active=false ;;
+  *) die "Dedicated SSH is transitioning." ;;
+esac
 
 userctl() { runuser -u "$user" -- env -i HOME="$home" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user "$@"; }
 as_user() { runuser -u "$user" -- env -i HOME="$home" PATH="$rootless_path" XDG_RUNTIME_DIR="/run/user/$uid" "$@"; }
 manager_before=false
+manager_restart=false
+manager_pid=
 linger_before=false
 if $have_account; then
-  case $(systemctl show "user@$uid.service" -p ActiveState --value) in
-    active) manager_before=true ;;
+  manager_unit=user@$uid.service
+  manager_group=/user.slice/user-$uid.slice/$manager_unit
+  manager_state=$(systemctl show "$manager_unit" -p ActiveState --value)
+  case $manager_state in
+    active)
+      manager_before=true
+      manager_pid=$(systemctl show "$manager_unit" -p MainPID --value)
+      [[ $manager_pid =~ ^[1-9][0-9]*$ && $(process_group "$manager_pid") == "$manager_group/init.scope" ]] ||
+        die "Cannot verify the kio-test user manager cgroup."
+      manager_dropins=$(systemctl show "$manager_unit" -p DropInPaths --value)
+      manager_reload=$(systemctl show "$manager_unit" -p NeedDaemonReload --value)
+      [[ $manager_reload == yes || $manager_reload == no ]] || die "Cannot inspect the user manager policy."
+      if ! cmp -s "$tmp/user-interop" "$manager_policy_dir/50-kio-v1-local-interop.conf" ||
+         [[ $manager_reload == yes || " $manager_dropins " != *" $manager_policy_dir/50-kio-v1-local-interop.conf "* ]]; then
+        manager_restart=true
+      fi
+      ;;
     inactive) ;;
     *) die "The kio-test user manager is not in a stable running/stopped state." ;;
   esac
@@ -559,7 +709,8 @@ if $have_account && as_user test -L "$enabled_link"; then
 fi
 docker_active=false
 if $manager_before; then
-  case $(userctl show "$docker_unit" -p ActiveState --value) in
+  docker_state=$(userctl show "$docker_unit" -p ActiveState --value)
+  case $docker_state in
     active) docker_active=true ;;
     inactive) ;;
     *) die "Dedicated Docker unit is not in a stable running/stopped state." ;;
@@ -570,8 +721,15 @@ printf '%s\n' "$docker_active" > "$backup/docker-active"
 [[ -e $state ]] || touch "$backup/new-state"
 
 created=false
-managed=false
+manager_changed=false
+manager_started=false
+linger_changed=false
+docker_changed=false
+docker_started=false
+docker_enable_changed=false
 ssh_changed=false
+ssh_started=false
+ssh_enable_changed=false
 shell_changed=false
 smoke_added=false
 legacy_changed=false
@@ -594,35 +752,32 @@ rollback() {
   trap - ERR INT TERM
   set +e
   local failed=0 path
-  if $managed && systemctl is-active --quiet "user@$uid.service"; then
+  if $docker_started; then
     if $smoke_added && [[ ! -f $backup/new-state ]]; then
       as_user "${docker[@]}" image rm "$smoke" || failed=1
     fi
     userctl stop "$docker_unit" || failed=1
-    if ! $docker_enabled; then userctl disable "$docker_unit" || failed=1; fi
-    systemctl stop "user@$uid.service" || failed=1
+  fi
+  if $docker_enable_changed; then userctl disable "$docker_unit" || failed=1; fi
+  if $linger_changed; then loginctl disable-linger "$user" || failed=1; fi
+  if $manager_started && systemctl is-active --quiet "$manager_unit"; then
+    systemctl stop "$manager_unit" || failed=1
   fi
   if $cdi_changed; then
     if [[ -d $cdi_dir ]]; then mv -T -- "$cdi_dir" "$cdi_swap/rejected" || failed=1; fi
     if [[ -d $cdi_swap/previous ]]; then mv -T -- "$cdi_swap/previous" "$cdi_dir" || failed=1; fi
   fi
-  if $ssh_changed; then
-    systemctl stop "$ssh_unit" || failed=1
-    if [[ $(cat "$backup/ssh-enabled") != enabled ]]; then systemctl disable "$ssh_unit" || failed=1; fi
-  fi
+  if $ssh_started; then systemctl stop "$ssh_unit" || failed=1; fi
+  if $ssh_enable_changed; then systemctl disable "$ssh_unit" || failed=1; fi
   for path in "${changed[@]}"; do restore_path "$path" || failed=1; done
   if [[ -f $backup/new-toolkit && -d $toolkit ]]; then rmdir "$toolkit" || failed=1; fi
   if $manager_policy_created_dir; then rmdir "$manager_policy_dir" || failed=1; fi
   if $ssh_changed || $manager_policy_changed; then systemctl daemon-reload || failed=1; fi
   if $ssh_changed && [[ $(cat "$backup/ssh-active") == active ]]; then systemctl start "$ssh_unit" || failed=1; fi
-  if $managed; then
-    if $manager_before; then systemctl start "user@$uid.service" || failed=1; fi
-    if systemctl is-active --quiet "user@$uid.service"; then
-      userctl daemon-reload || failed=1
-      if $docker_active; then userctl start "$docker_unit" || failed=1; fi
-    fi
-    if ! $manager_before; then systemctl stop "user@$uid.service" || failed=1; fi
-    if ! $linger_before; then loginctl disable-linger "$user" || failed=1; fi
+  if $manager_changed && $manager_before; then systemctl start "$manager_unit" || failed=1; fi
+  if $manager_before && { $docker_changed || $manager_changed; }; then
+    userctl daemon-reload || failed=1
+    if $docker_active; then userctl start "$docker_unit" || failed=1; fi
   fi
   if [[ -n $saved_keys ]] && { as_user test -e "$saved_keys" || as_user test -L "$saved_keys"; }; then
     if as_user test -e "$legacy_keys" || as_user test -L "$legacy_keys"; then
@@ -690,110 +845,12 @@ if $have_account; then
     die "Unexpected override of the dedicated Docker unit."
   fi
 fi
+check_dedicated_units || die "Cannot verify the existing acceptance units."
 apply_file() {
   local source_file=$1 mode=$2 destination=$3
   changed+=("$destination")
   install -m "$mode" "$source_file" "$destination"
 }
-# Acquire the gate before termination, even on an explicitly authorized rerun.
-if [[ ! -e $maintenance && ! -L $maintenance ]]; then
-  (set -o noclobber; : > "$maintenance") 2>/dev/null || true
-fi
-take_maintenance_gate
-trap rollback ERR INT TERM
-if $have_account; then drain_account; fi
-if ! $have_account; then
-  useradd -m -U -s /bin/sh "$user"
-  created=true
-  touch "$backup/created-account"
-  check_subids
-fi
-uid=$(id -u "$user")
-gid=$(id -g "$user")
-publish_maintenance_gate
-maintenance_published=true
-test_shared_access
-legacy_changed=true
-apply_file "$tmp/legacy-deny" 0644 "$legacy_deny"
-test_legacy_deny "$legacy_config"
-if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service; fi
-if $have_account && [[ $password_before != L ]]; then
-  /usr/bin/passwd -l "$user"
-  password_changed=true
-fi
-[[ $(/usr/bin/passwd -S "$user" | awk '{print $2}') == L ]]
-# Recheck after closing the legacy login path; it was still open at preflight.
-drain_account
-if as_user test -e "$legacy_keys" || as_user test -L "$legacy_keys"; then
-  archive=$(as_user mktemp -d "$home/.ssh/kio-disabled.XXXXXXXX")
-  saved_keys=$archive/authorized_keys
-  printf '%s\n' "$saved_keys" > "$backup/authorized-keys-location"
-  as_user mv -T -- "$legacy_keys" "$saved_keys"
-fi
-apply_file "$tmp/query-config" 0600 "$query_config"
-apply_file "$query_source" 0755 "$query"
-apply_file "$tmp/query-sudoers" 0440 "$query_rule"
-/usr/sbin/visudo -cf /etc/sudoers >/dev/null
-if /usr/bin/sudo -l -U "$user" -- "$query" unexpected >/dev/null 2>&1; then
-  printf 'Unexpected sudo permission for query arguments.\n' >&2
-  rollback
-fi
-shared_count=$(as_user /usr/bin/sudo -n -- "$query")
-[[ $shared_count =~ ^(0|[1-9][0-9]*)$ ]]
-if $have_account && [[ $old_shell != /bin/sh ]]; then
-  usermod -s /bin/sh "$user"
-  shell_changed=true
-fi
-if [[ -f $backup/new-state ]]; then install -d -m 0700 -o "$user" -g "$user" "$state"; fi
-[[ -d $toolkit ]] || install -d -m 0755 "$toolkit"
-apply_file "$tmp/nvidia/usr/bin/nvidia-ctk" 0755 "$toolkit/nvidia-ctk"
-apply_file "$tmp/nvidia/usr/bin/nvidia-cdi-hook" 0755 "$toolkit/nvidia-cdi-hook"
-apply_file "$tmp/dockerd" 0644 "$dockerd_config"
-trusted_path "$tools"
-cdi_swap=$(mktemp -d "$tools/.wsl-cdi.XXXXXXXX")
-cp -a -- "$tmp/cdi" "$cdi_swap/next"
-if [[ -d $cdi_dir ]]; then mv -T -- "$cdi_dir" "$cdi_swap/previous"; fi
-cdi_changed=true
-mv -T -- "$cdi_swap/next" "$cdi_dir"
-apply_file "$tmp/docker-unit" 0644 "$docker_service"
-if ! $have_account; then
-  manager_policy_dir=/etc/systemd/system/user@$uid.service.d
-  [[ ! -e $manager_policy_dir && ! -L $manager_policy_dir ]]
-  printf '%s\n' "$manager_policy_dir/50-kio-v1-local-interop.conf" >> "$backup/absent"
-fi
-if [[ -e $manager_policy_dir || -L $manager_policy_dir ]]; then
-  trusted_path "$manager_policy_dir"
-else
-  install -d -m 0755 "$manager_policy_dir"
-  manager_policy_created_dir=true
-fi
-manager_policy_changed=true
-apply_file "$tmp/user-interop" 0644 "$manager_policy_dir/50-kio-v1-local-interop.conf"
-systemctl daemon-reload
-managed=true
-loginctl enable-linger "$user"
-systemctl start "user@$uid.service"
-userctl daemon-reload
-fragment_path=$(userctl show "$docker_unit" -p FragmentPath --value)
-# Ubuntu 24.04 may report the /etc/xdg/systemd/user alias for the same unit.
-[[ $(realpath -e -- "$fragment_path") == "$docker_service" ]]
-[[ -z $(userctl show "$docker_unit" -p DropInPaths --value) ]]
-userctl enable "$docker_unit"
-# Always reload the dedicated processes so an unchanged file cannot hide stale runtime state.
-userctl restart "$docker_unit"
-docker=("$engine/docker" --host "unix:///run/user/$uid/kio-v1-local-docker.sock" --config "$client")
-for _ in {1..30}; do
-  if security=$(as_user "${docker[@]}" info --format '{{json .SecurityOptions}}' 2>/dev/null); then break; fi
-  sleep 1
-done
-[[ ${security:-} == *'"name=rootless"'* ]]
-[[ $(as_user "${docker[@]}" info --format '{{.DockerRootDir}}') == "$state/docker" ]]
-as_user "${docker[@]}" compose version
-shared_count=$(as_user /usr/bin/sudo -n -- "$query")
-if [[ $shared_count != 0 ]]; then
-  printf 'CUDA smoke refused: shared GPU count is not zero.\n' >&2
-  rollback
-fi
 verify_windows_namespace() {
   local unit=$1 visible_socket=$2 pid
   pid=$(systemctl show "$unit" -p MainPID --value)
@@ -815,8 +872,113 @@ verify_windows_namespace() {
     fi
   '
 }
+trap rollback ERR INT TERM
+if ! $have_account; then
+  useradd -m -U -s /bin/sh "$user"
+  created=true
+  touch "$backup/created-account"
+  check_subids
+fi
+uid=$(id -u "$user")
+gid=$(id -g "$user")
+manager_unit=user@$uid.service
+docker=("$engine/docker" --host "unix:///run/user/$uid/kio-v1-local-docker.sock" --config "$client")
+publish_maintenance_gate
+maintenance_published=true
+test_shared_access
+legacy_changed=true
+apply_file "$tmp/legacy-deny" 0644 "$legacy_deny"
+test_legacy_deny "$legacy_config"
+if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service; fi
+if $have_account && [[ $password_before != L ]]; then
+  /usr/bin/passwd -l "$user"
+  password_changed=true
+fi
+[[ $(/usr/bin/passwd -S "$user" | awk '{print $2}') == L ]]
+stop_dedicated_units
+if as_user test -e "$legacy_keys" || as_user test -L "$legacy_keys"; then
+  archive=$(as_user mktemp -d "$home/.ssh/kio-disabled.XXXXXXXX")
+  saved_keys=$archive/authorized_keys
+  printf '%s\n' "$saved_keys" > "$backup/authorized-keys-location"
+  as_user mv -T -- "$legacy_keys" "$saved_keys"
+fi
+drain_account
+if $manager_restart && ! $manager_changed; then
+  manager_changed=true
+  systemctl stop "$manager_unit"
+fi
+(trusted_path "$query")
+apply_file "$tmp/query-config" 0600 "$query_config"
+apply_file "$tmp/query-sudoers" 0440 "$query_rule"
+/usr/sbin/visudo -cf /etc/sudoers >/dev/null
+if /usr/bin/sudo -l -U "$user" -- "$query" unexpected >/dev/null 2>&1; then
+  printf 'Unexpected sudo permission for query arguments.\n' >&2
+  rollback
+fi
+shared_count=$(as_user /usr/bin/sudo -n -- "$query")
+[[ $shared_count =~ ^(0|[1-9][0-9]*)$ ]]
+if $have_account && [[ $old_shell != /bin/sh ]]; then
+  usermod -s /bin/sh "$user"
+  shell_changed=true
+fi
+if [[ -f $backup/new-state ]]; then install -d -m 0700 -o "$user" -g "$user" "$state"; fi
+[[ -d $toolkit ]] || install -d -m 0755 "$toolkit"
+apply_file "$tmp/nvidia/usr/bin/nvidia-ctk" 0755 "$toolkit/nvidia-ctk"
+apply_file "$tmp/nvidia/usr/bin/nvidia-cdi-hook" 0755 "$toolkit/nvidia-cdi-hook"
+apply_file "$tmp/dockerd" 0644 "$dockerd_config"
+(trusted_path "$tools")
+cdi_swap=$(mktemp -d "$tools/.wsl-cdi.XXXXXXXX")
+cp -a -- "$tmp/cdi" "$cdi_swap/next"
+if [[ -d $cdi_dir ]]; then mv -T -- "$cdi_dir" "$cdi_swap/previous"; fi
+cdi_changed=true
+mv -T -- "$cdi_swap/next" "$cdi_dir"
+docker_changed=true
+apply_file "$tmp/docker-unit" 0644 "$docker_service"
+if ! $have_account; then
+  manager_policy_dir=/etc/systemd/system/user@$uid.service.d
+  [[ ! -e $manager_policy_dir && ! -L $manager_policy_dir ]]
+  printf '%s\n' "$manager_policy_dir/50-kio-v1-local-interop.conf" >> "$backup/absent"
+fi
+if [[ -e $manager_policy_dir || -L $manager_policy_dir ]]; then
+  (trusted_path "$manager_policy_dir")
+else
+  install -d -m 0755 "$manager_policy_dir"
+  manager_policy_created_dir=true
+fi
+if ! cmp -s "$tmp/user-interop" "$manager_policy_dir/50-kio-v1-local-interop.conf"; then
+  manager_policy_changed=true
+  apply_file "$tmp/user-interop" 0644 "$manager_policy_dir/50-kio-v1-local-interop.conf"
+fi
+systemctl daemon-reload
+if ! $manager_before; then manager_changed=true; fi
+if $manager_changed; then manager_started=true; fi
+if ! $linger_before; then
+  linger_changed=true
+  loginctl enable-linger "$user"
+fi
+if $manager_changed; then systemctl start "$manager_unit"; fi
+verify_windows_namespace "$manager_unit" ""
+userctl daemon-reload
+check_dedicated_unit userctl "$docker_unit" "$docker_service" "" false
+if ! $docker_enabled; then
+  docker_enable_changed=true
+  userctl enable "$docker_unit"
+fi
+docker_started=true
+userctl start "$docker_unit"
+for _ in {1..30}; do
+  if security=$(as_user "${docker[@]}" info --format '{{json .SecurityOptions}}' 2>/dev/null); then break; fi
+  sleep 1
+done
+[[ ${security:-} == *'"name=rootless"'* ]]
+[[ $(as_user "${docker[@]}" info --format '{{.DockerRootDir}}') == "$state/docker" ]]
+as_user "${docker[@]}" compose version
+shared_count=$(as_user /usr/bin/sudo -n -- "$query")
+if [[ $shared_count != 0 ]]; then
+  printf 'CUDA smoke refused: shared GPU count is not zero.\n' >&2
+  rollback
+fi
 die_after_apply() { printf '%s\n' "$*" >&2; rollback; }
-verify_windows_namespace "user@$uid.service" ""
 if ! as_user "${docker[@]}" image inspect "$smoke" >/dev/null 2>&1; then
   as_user "${docker[@]}" pull "$smoke"
   smoke_added=true
@@ -873,8 +1035,13 @@ apply_file "$tmp/sshd" 0644 "$ssh_config"
 apply_file "$tmp/keys" 0644 "$keys"
 apply_file "$tmp/ssh-unit" 0644 "$ssh_service"
 systemctl daemon-reload
-systemctl enable "$ssh_unit"
-systemctl restart "$ssh_unit"
+check_dedicated_unit systemctl "$ssh_unit" "$ssh_service" "" false
+if [[ $(cat "$backup/ssh-enabled") != enabled ]]; then
+  ssh_enable_changed=true
+  systemctl enable "$ssh_unit"
+fi
+ssh_started=true
+systemctl start "$ssh_unit"
 live=false
 for _ in {1..10}; do
   if [[ $(ss -H -ltn 'sport = :2222' | awk '{print $4}') == 127.0.0.1:2222 ]] &&

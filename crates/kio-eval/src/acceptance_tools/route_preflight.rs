@@ -1,27 +1,147 @@
 //! Read-only installation proposal for the forced local-GPU route.
 use clap::Args as ClapArgs;
 use kio_process::{BoundedProcessOptions, BoundedStdin, run_bounded_command};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
-pub const SCHEMA: &str = "kio.v1.local_gpu.deployment/v2";
+const SCHEMA: &str = "kio.v1.local_gpu.deployment/v3";
+const ARTIFACT_SCHEMA: &str = "kio.v1.local_gpu.host_artifact/v1";
 pub const MAX_FIXED_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
-// Files read by the deployed helper/controller. The helper itself has a separate digest.
-pub(crate) const FIXED_SOURCES: &[&str] = &[
-    "scripts/v1-local-gpu/gpu-phase.sh",
-    "scripts/v1-local-gpu/host/shared-gpu-count",
-    "scripts/v1-local-gpu/ocr_api_entrypoint.sh",
-    "scripts/v1-local-gpu/config/backend-config.yaml",
-    "scripts/v1-local-gpu/config/compose.yaml",
+pub(super) const HOST_HELPER: &str = "source/scripts/v1-local-gpu/kio-acceptance-tools";
+// Candidate Git path and installation path relative to /var/lib/kio-v1-local.
+const FIXED_SOURCES: &[(&str, &str)] = &[
+    (
+        "scripts/v1-local-gpu/gpu-phase.sh",
+        "source/scripts/v1-local-gpu/gpu-phase.sh",
+    ),
+    (
+        "scripts/v1-local-gpu/host/shared-gpu-count",
+        "shared-gpu-count",
+    ),
+    (
+        "scripts/v1-local-gpu/ocr_api_entrypoint.sh",
+        "source/scripts/v1-local-gpu/ocr_api_entrypoint.sh",
+    ),
+    (
+        "scripts/v1-local-gpu/config/backend-config.yaml",
+        "source/scripts/v1-local-gpu/config/backend-config.yaml",
+    ),
+    (
+        "scripts/v1-local-gpu/config/compose.yaml",
+        "source/scripts/v1-local-gpu/config/compose.yaml",
+    ),
 ];
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Deployment {
+    schema: String,
+    candidate: String,
+    host_artifact_sha256: String,
+    #[serde(deserialize_with = "unique_sources")]
+    sources: BTreeMap<String, String>,
+}
+
+fn unique_sources<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    use serde::de::{Error, MapAccess, Visitor};
+    struct Sources;
+    impl<'de> Visitor<'de> for Sources {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("deployment source digests with unique paths")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut sources = Self::Value::new();
+            while let Some((path, digest)) = map.next_entry()? {
+                if sources.insert(path, digest).is_some() {
+                    return Err(A::Error::custom("duplicate deployment source path"));
+                }
+            }
+            Ok(sources)
+        }
+    }
+    deserializer.deserialize_map(Sources)
+}
+
+fn artifact_digest(sources: &BTreeMap<String, String>) -> Result<String, String> {
+    let bytes = serde_jcs::to_vec(&json!({"schema": ARTIFACT_SCHEMA, "sources": sources}))
+        .map_err(|_| "cannot encode host artifact")?;
+    Ok(lower_hex(&Sha256::digest(bytes)))
+}
+
+impl Deployment {
+    pub(super) fn new(candidate: &str, sources: BTreeMap<String, String>) -> Result<Self, String> {
+        Ok(Self {
+            schema: SCHEMA.into(),
+            candidate: candidate.into(),
+            host_artifact_sha256: artifact_digest(&sources)?,
+            sources,
+        })
+    }
+
+    #[cfg(unix)]
+    pub(super) fn validate(&self, candidate: &str) -> Result<(), String> {
+        if self.schema != SCHEMA
+            || !valid_sha(&self.candidate, 40)
+            || !valid_sha(&self.host_artifact_sha256, 64)
+        {
+            return Err("deployment contract differs".into());
+        }
+        if self.candidate != candidate {
+            return Err("candidate is not installed deployment".into());
+        }
+        if self.sources.len() != FIXED_SOURCES.len() + 1
+            || !Self::files().all(|(path, _)| {
+                self.sources
+                    .get(path)
+                    .is_some_and(|hash| valid_sha(hash, 64))
+            })
+        {
+            return Err("deployment source list differs".into());
+        }
+        if artifact_digest(&self.sources)? != self.host_artifact_sha256 {
+            return Err("deployment contract differs".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn files() -> impl Iterator<Item = (&'static str, u64)> {
+        std::iter::once((HOST_HELPER, MAX_BINARY_BYTES)).chain(
+            FIXED_SOURCES
+                .iter()
+                .map(|&(_, path)| (path, MAX_FIXED_BYTES)),
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn verify_files(
+        &self,
+        mut digest: impl FnMut(&str, u64) -> Result<String, String>,
+    ) -> Result<(), String> {
+        for (path, limit) in Self::files() {
+            if digest(path, limit)? != self.sources[path] {
+                return Err("installed source hash differs".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, ClapArgs)]
 pub struct Args {
     #[arg(long)]
@@ -172,12 +292,6 @@ fn git_null_config() -> &'static str {
 fn git_null_config() -> &'static str {
     "/dev/null"
 }
-fn clean_path(p: &str) -> bool {
-    !Path::new(p).is_absolute()
-        && Path::new(p)
-            .components()
-            .all(|x| matches!(x, Component::Normal(_)))
-}
 pub fn preflight(repo: &Path, candidate: &str, binary: &Path) -> Result<serde_json::Value, String> {
     if !valid_sha(candidate, 40) {
         return Err("candidate must be lowercase 40-hex".into());
@@ -199,11 +313,8 @@ pub fn preflight(repo: &Path, candidate: &str, binary: &Path) -> Result<serde_js
         return Err("candidate is not exact HEAD".into());
     }
     let binary = checked_digest(binary, MAX_BINARY_BYTES)?;
-    let mut sources = serde_json::Map::new();
-    for source in FIXED_SOURCES {
-        if !clean_path(source) {
-            return Err("unsafe fixed source list".into());
-        }
+    let mut sources = BTreeMap::from([(HOST_HELPER.to_owned(), binary)]);
+    for &(source, installed) in FIXED_SOURCES {
         if !git(
             &git_binary,
             &repo,
@@ -225,7 +336,7 @@ pub fn preflight(repo: &Path, candidate: &str, binary: &Path) -> Result<serde_js
             || !matches!(f[0], "100644" | "100755")
             || f[1] != "blob"
             || !valid_sha(f[2], 40)
-            || f[3] != *source
+            || f[3] != source
         {
             return Err("candidate source is not a regular blob".into());
         }
@@ -255,11 +366,10 @@ pub fn preflight(repo: &Path, candidate: &str, binary: &Path) -> Result<serde_js
         if checked_digest(&p, MAX_FIXED_BYTES)? != hash {
             return Err("fixed source changed during preflight".into());
         }
-        sources.insert((*source).to_owned(), json!(hash));
+        sources.insert(installed.to_owned(), hash);
     }
-    Ok(
-        json!({"mode":"read-only-preflight","deployment":{"schema":SCHEMA,"candidate":candidate,"repo_rel":"../..","tools_binary_sha256":binary,"sources":sources}}),
-    )
+    let deployment = Deployment::new(candidate, sources)?;
+    Ok(json!({"mode": "read-only-preflight", "deployment": deployment}))
 }
 pub fn run(args: Args) -> Result<(), String> {
     let v = preflight(&args.repository, &args.candidate, &args.tools_binary)?;
@@ -276,7 +386,7 @@ mod tests {
     fn private_fixture() -> (tempfile::TempDir, StoreDirectory, PathBuf, PathBuf, String) {
         let temp = super::super::canonical_tempdir();
         let root = StoreDirectory::open(temp.path()).expect("retained fixture root");
-        for source in FIXED_SOURCES {
+        for &(source, _) in FIXED_SOURCES {
             let relative = Path::new(source);
             if let Some(parent) = relative
                 .parent()
@@ -363,23 +473,32 @@ mod tests {
 
     #[test]
     fn preflight_requires_the_exact_clean_candidate() {
-        let (_temp, root, _git, binary, candidate) = private_fixture();
+        let (_temp, root, git, binary, candidate) = private_fixture();
         let proposal = preflight(root.path(), &candidate, &binary).expect("clean exact candidate");
         let sources = proposal["deployment"]["sources"].as_object().unwrap();
         assert!(!sources.contains_key("crates/kio-eval/src/acceptance_tools/provider_ledger.rs"));
         for config in [
-            "scripts/v1-local-gpu/config/backend-config.yaml",
-            "scripts/v1-local-gpu/config/compose.yaml",
+            "source/scripts/v1-local-gpu/config/backend-config.yaml",
+            "source/scripts/v1-local-gpu/config/compose.yaml",
         ] {
             assert!(sources.contains_key(config), "missing OCR source: {config}");
         }
         root.write_atomic(
-            Path::new(FIXED_SOURCES[0]),
+            Path::new(FIXED_SOURCES[0].0),
             b"changed\n",
             Publication::Replace,
         )
         .expect("dirty source");
         assert!(preflight(root.path(), &candidate, &binary).is_err());
+        fixture_git(
+            root.path(),
+            &git,
+            &["update-index", "--assume-unchanged", FIXED_SOURCES[0].0],
+        );
+        assert_eq!(
+            preflight(root.path(), &candidate, &binary),
+            Err("working source differs from candidate blob".into())
+        );
         assert!(
             preflight(
                 root.path(),
@@ -388,6 +507,84 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn artifact_digest_tracks_bytes_independently_of_candidate() {
+        let (_temp, root, git, binary, first) = private_fixture();
+        let proposal = preflight(root.path(), &first, &binary).unwrap();
+        let digest = proposal["deployment"]["host_artifact_sha256"]
+            .as_str()
+            .unwrap();
+        assert!(valid_sha(digest, 64));
+        assert!(
+            proposal["deployment"]["sources"]
+                .get("shared-gpu-count")
+                .is_some()
+        );
+        assert_eq!(
+            proposal["deployment"]["sources"].as_object().unwrap().len(),
+            6
+        );
+
+        commit(root.path(), &git, &["--allow-empty"]);
+        let second = fixture_git(root.path(), &git, &["rev-parse", "HEAD"]);
+        assert_ne!(first, second.trim());
+        assert!(preflight(root.path(), &first, &binary).is_err());
+        let proposal = preflight(root.path(), second.trim(), &binary).unwrap();
+        assert_eq!(proposal["deployment"]["host_artifact_sha256"], digest);
+
+        for source in [
+            "scripts/v1-local-gpu/gpu-phase.sh",
+            "scripts/v1-local-gpu/host/shared-gpu-count",
+            "scripts/v1-local-gpu/ocr_api_entrypoint.sh",
+            "scripts/v1-local-gpu/config/backend-config.yaml",
+            "scripts/v1-local-gpu/config/compose.yaml",
+        ] {
+            let before = fixture_git(root.path(), &git, &["rev-parse", "HEAD"]);
+            root.write_atomic(Path::new(source), b"fixture!", Publication::Replace)
+                .unwrap();
+            assert_eq!(
+                preflight(root.path(), before.trim(), &binary),
+                Err("a fixed deployment source is dirty or untracked".into())
+            );
+            fixture_git(root.path(), &git, &["add", "--", source]);
+            commit(root.path(), &git, &[]);
+            let head = fixture_git(root.path(), &git, &["rev-parse", "HEAD"]);
+            let changed = preflight(root.path(), head.trim(), &binary).unwrap();
+            assert_ne!(
+                changed["deployment"]["host_artifact_sha256"], digest,
+                "{source}"
+            );
+            root.write_atomic(Path::new(source), b"fixture\n", Publication::Replace)
+                .unwrap();
+            fixture_git(root.path(), &git, &["add", "--", source]);
+            commit(root.path(), &git, &[]);
+        }
+
+        root.write_atomic(
+            Path::new("tools-binary"),
+            b"fixture tools binary!",
+            Publication::Replace,
+        )
+        .unwrap();
+        let head = fixture_git(root.path(), &git, &["rev-parse", "HEAD"]);
+        let changed = preflight(root.path(), head.trim(), &binary).unwrap();
+        assert_ne!(changed["deployment"]["host_artifact_sha256"], digest);
+    }
+
+    fn commit(repo: &Path, git: &Path, extra: &[&str]) {
+        let mut args = vec![
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "fixture",
+        ];
+        args.extend_from_slice(extra);
+        fixture_git(repo, git, &args);
     }
 
     #[test]

@@ -163,7 +163,7 @@ OpenSSH を用意する。WSL は `sudo`、`util-linux`、`rootlesskit`、`slirp
    Linux x86-64 ELF であることを確認する。下の配置例は `--help` の実行も確かめる。
    各祖先は root 所有、group/other 書込不可、非 symlink とし、管理者が照合した 2 ファイルを
    以下のパスに置く。root 管理下に置いた後のファイルも同じ SHA-256 と照合する。
-   初期構築では `deployment.json` と F4 の固定入力を置かない。
+   初期構築では `deployment.json` と残りの F4 固定入力を置かない。
 
    ```bash
    (
@@ -172,11 +172,11 @@ OpenSSH を用意する。WSL は `sudo`、`util-linux`、`rootlesskit`、`slirp
      file kio-acceptance-tools
      ./kio-acceptance-tools --help
      dest=/var/lib/kio-v1-local/source/scripts/v1-local-gpu
-     sudo install -d -o root -g root -m 0755 "$dest/host"
+     sudo install -d -o root -g root -m 0755 "$dest"
      sudo install -o root -g root -m 0755 kio-acceptance-tools "$dest/kio-acceptance-tools"
-     sudo install -o root -g root -m 0755 shared-gpu-count "$dest/host/shared-gpu-count"
+     sudo install -o root -g root -m 0755 shared-gpu-count /var/lib/kio-v1-local/shared-gpu-count
      sudo cmp kio-acceptance-tools "$dest/kio-acceptance-tools"
-     sudo cmp shared-gpu-count "$dest/host/shared-gpu-count"
+     sudo cmp shared-gpu-count /var/lib/kio-v1-local/shared-gpu-count
    )
    ```
 
@@ -236,10 +236,13 @@ OpenSSH を用意する。WSL は `sudo`、`util-linux`、`rootlesskit`、`slirp
    既存の管理者は別の管理アカウントを使う。WSL の既存 sshd は drop-in の
    `DenyUsers kio-test` を読み、稼働中は reload する。 `kio-test` のパスワードは lock し、
    旧 `~kio-test/.ssh/authorized_keys` は同じディレクトリ内の専用退避先へ移す。
-   既存のセッションまたは kio-test UID のプロセス（専用 Docker、user manager を含む）があれば、
-   一覧を表示して変更前に止まる。終了を許可する場合だけ `bash scripts/v1-local-gpu/host/setup-wsl.sh`
-   の直後に `--terminate-kio-test` を渡す。リースの不在を確認後、当該アカウントのセッションと
-   残存プロセスを終了し、消失を確認してから進む。専用 sshd は root 管理の鍵と ForceCommand を使う。 [Ubuntu の SSH drop-in](https://ubuntu.com/server/docs/openssh-server/)
+   再適用では保守ロックを取り、リースの不在を確かめてから専用 SSH と専用 Docker を停止する。
+   停止前に unit の定義と所属を照合する。専用 Engine を照会できない場合や、稼働中・一時停止中・
+   再起動中のコンテナがある場合は適用を中断する。名前空間ポリシーが同じ場合は user manager を維持する。
+   セッションや実 UID・実効 UID が一致する説明できないプロセスが残れば、一覧を表示して復元する。
+   残存活動の終了を許可する場合だけ、`bash scripts/v1-local-gpu/host/setup-wsl.sh` の直後に
+   `--terminate-kio-test` を渡す。終了後に残存活動を再検査する。
+   専用 sshd は root 管理の鍵と ForceCommand を使う。 [Ubuntu の SSH drop-in](https://ubuntu.com/server/docs/openssh-server/)
    [NVIDIA CDI](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html) ·
    [WSL の CDI デバイス名](https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.1/pkg/nvcdi/lib-wsl.go)
 4. Windows のローカルコンソールで WSL 登録所有者として昇格した 64-bit PowerShell を開く。
@@ -516,7 +519,7 @@ WSL の再適用は dispatcher と共通のロックを取得し、`lease.json` 
 稼働中の移行は、受入を完了して専用経路を閉じた状態で行う。ロックは root 所有、
 kio-test 専用グループの 0640。旧 0644 からの移行では旧ファイルと新ファイルの両方に
 ロックを取って更新する。
-専用 Engine のコンテナの実行状態は復元の対象外で、稼働中の受入はこの適用前の拒否で保護する。
+リースの有無に加え、専用 Engine 上の稼働中・一時停止中・再起動中のコンテナを確認してから停止する。
 
 適用に失敗すると両スクリプトが今回の変更を復元する。明示パスに保存した退避と復元結果を確認する。
 成功後の取り消しでは、適用直前の退避を使用する。
@@ -528,7 +531,8 @@ kio-test 専用グループの 0640。旧 0644 からの移行では旧ファイ
   新設した `kio-ci` を無効化・撤去する。sshd 再起動後に Mac 管理者の新規ログインを確認する。
 - WSL は専用 SSH と `kio-test` の user systemd 上の専用 Docker を止める。退避ファイルを
   所有者・モード付きで復元し、`absent` に記録された今回の導入分を除く。system/user の
-  unit を読み直し、保存した enabled・active・linger を復元する。既存アカウントは元の login shell
+  unit を読み直し、保存した enabled・active・linger を復元する。自動ロールバックで触れるのは
+  適用中に変更した unit だけで、維持した user manager は稼働を続ける。既存アカウントは元の login shell
   に戻す。 `password-state` と `password-last-change` から元のパスワード状態を復元し、
   `authorized-keys-location` に退避した鍵がある場合は使用中のファイルを上書きせず戻す。
   ソケット設定と専用 user manager の drop-in は退避から復元する。
@@ -572,21 +576,41 @@ Linux helper と固定入力を準備する。初期構築用のコミットは 
 
    helper は release ビルドを `$bundle` へ単一リンクで複製して渡す。preflight は絶対パス・リンク数 1・256 MiB 以下の
    ファイルだけを受け付け、cargo の `target/*/kio-acceptance-tools` は `deps/` へのハードリンク、debug ビルドは上限超過で拒否される。
-   Preflight は exact HEAD、実行時に読む 5 ファイル（`FIXED_SOURCES`）と helper の SHA-256 を検査する。
-   candidate、scope、各 digest を独立したレビュー経路で確認する。同じ経路から受け取った hash
-   との一致は転送の完全性を示す。候補ビルドの出どころは承認済みの exact `main` とビルド記録で確認する。
-2. manifest の `sources` に列挙されたパスと同一の相対パスを保って固定入力を転送し、
-   `sources` の SHA-256 と `tools_binary_sha256` の両方を照合する。
-   両機で `/var/lib/kio-v1-local/maintenance.lock` を root が排他取得し、
-   `/var/lib/kio-v1-local/state/lease.json` が存在しない間に配置する。
-   `/var/lib/kio-v1-local/source` の下に固定入力を置き、初期構築用 helper を候補の
-   `scripts/v1-local-gpu/kio-acceptance-tools` で置き換える。 `shared-gpu-count` は
-   候補の `scripts/v1-local-gpu/host/shared-gpu-count` と実行用
-   `/var/lib/kio-v1-local/shared-gpu-count` の両方を照合して配置する。
-   実行ファイルは 0755、manifest は 0644。ファイルと全祖先は root 所有、
-   group/other 書込不可、非 symlink とする。配置後の digest を再確認し、
-   最後に `deployment.json` を `source/scripts/v1-local-gpu/` に置いてロックを解放する。
-   dispatcher は要求された候補 SHA、manifest、実行中の helper、固定入力、実行用照会を照合する。
+   Preflight は exact HEAD と候補 Git の固定 5 blob を照合し、helper と合わせて 6 ファイルを記録する。
+   manifest の `sources` は `/var/lib/kio-v1-local/` からの配置パスをキーとする。
+   `host_artifact_sha256` は `{"schema":"kio.v1.local_gpu.host_artifact/v1","sources":…}` の JCS 表現の
+   SHA-256 で、候補 SHA と独立している。候補と各 digest をレビューし、helper の出どころは
+   承認済みの exact `main` とビルド記録で確認する。
+
+2. 両機で `/var/lib/kio-v1-local/maintenance.lock` を root が排他取得し、同じ inode を保持していることと
+   `/var/lib/kio-v1-local/state/lease.json` が存在しないことを確認してから配置する。
+   ファイルは以下の固定パスに置く。実行ファイルは 0755、設定と manifest は 0644。
+   ファイルと全祖先は root 所有、group/other 書込不可、非 symlink とし、各ファイルは単一リンクとする。
+
+   | 配置先（`/var/lib/kio-v1-local/` からの相対パス） | 候補の入力 |
+   | --- | --- |
+   | `source/scripts/v1-local-gpu/kio-acceptance-tools` | 候補からビルドした helper |
+   | `source/scripts/v1-local-gpu/gpu-phase.sh` | `scripts/v1-local-gpu/gpu-phase.sh` |
+   | `source/scripts/v1-local-gpu/ocr_api_entrypoint.sh` | `scripts/v1-local-gpu/ocr_api_entrypoint.sh` |
+   | `source/scripts/v1-local-gpu/config/compose.yaml` | `scripts/v1-local-gpu/config/compose.yaml` |
+   | `source/scripts/v1-local-gpu/config/backend-config.yaml` | `scripts/v1-local-gpu/config/backend-config.yaml` |
+   | `shared-gpu-count` | `scripts/v1-local-gpu/host/shared-gpu-count` |
+
+   - **成果物 digest が同じ場合**、転送するのはレビュー済みの新しい `deployment.json` だけ。
+     ロック下で現行 manifest の `host_artifact_sha256` が一致することを確かめ、
+     配置済みの 6 ファイルの実バイトの SHA-256 と所有者・モード・祖先を新 manifest と照合する。
+   - **初回または成果物 digest が異なる場合**、置換するファイルと従来の manifest を退避する。
+     新 manifest と digest が異なるファイルを、照合済みの root 管理 staging から置換する。
+     最後に 6 ファイルすべての実バイトと所有者・モード・祖先を新 manifest と照合する。
+     新スキーマへの初回切替では helper、変更のある固定入力、新 manifest を配置する。
+     照会先パスと sudoers は共通なので、この切替は WSL setup や Windows Apply から独立している。
+     旧 `source/scripts/v1-local-gpu/host/shared-gpu-count` は新構成の検証と復元に必要な期間を終えてから撤去する。
+
+   照合が済んだら、ロックを保持したまま `source/scripts/v1-local-gpu/` に root 所有 0644 の一時ファイル
+   として新 manifest を作り、同じディレクトリ内で `mv -T` により `deployment.json` へ置換する。
+   両機で `(candidate, host_artifact_sha256)` の一致を確認してから F4 に進む。更新が中断した場合は、
+   同じロックとリース不在の条件で新しい一組を配置し直すか、退避した一組を戻す。
+   dispatcher は要求の候補 SHA を確認してから、6 ファイルのハッシュを要求ごとに再計算する。
 3. F4 に使うホストを固定し、専用 Engine に固定 OCR image を pull する。
 
 受入直前に空き VRAM が 6,269 MiB 以上で、
@@ -602,7 +626,7 @@ Windows・WSL の他ワークロードによる GPU 使用がないことを管�
 uid=$(id -u kio-test)
 docker=(/opt/kio-v1-local/docker/docker --host "unix:///run/user/$uid/kio-v1-local-docker.sock"
         --config /opt/kio-v1-local/docker-cli)
-sudo -u kio-test env -u DOCKER_HOST -u DOCKER_CONTEXT "${docker[@]}" compose \
+sudo -u kio-test env -u DOCKER_HOST -u DOCKER_CONTEXT "${docker[@]}" compose --env-file /dev/null \
   -f /var/lib/kio-v1-local/source/scripts/v1-local-gpu/config/compose.yaml pull
 ```
 
