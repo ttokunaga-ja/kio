@@ -51,7 +51,7 @@
 | T4-2 | runner が強制的に失われたときの GPU リースの独立回収と、root 専用の残留リースの回復 | Codex | 3 | CP3 | 統合済み（`post-lease`。ホストの helper の再配置は未実施） |
 | T4-3 | 研究室ホストへ OCR イメージを digest を保って移し、`KIO_LAB_JUMP_HOST` を研究室に戻せるようにする | 統括 | 1 | — | 未着手 |
 | T4-4 | S4U の keepalive をサインアウト後に確かめる（ホストでの利用者の操作が要る） | 利用者＋統括 | 0.5 | — | 保留 |
-| T4-5 | 通常再構築時の UID drain、Windows SSH 設定の簡素化、ホスト成果物の再利用と再ハッシュの頻度の見直し | Codex | 2 | T4-2 | 未着手 |
+| T4-5 | 通常再構築時の UID drain、Windows SSH 設定の簡素化、ホスト成果物の再利用と再ハッシュの頻度の見直し | Codex | 2 | T4-2 | 統合済み（`post-hostops`：WSL 再適用は専用 unit だけを停止、manifest v3 の `host_artifact_sha256` で同一成果物は manifest だけを更新、共有照会の二重読みを削除。Windows sshd は複雑化と両台の Apply/Confirm が要るため見送り。両台への v3 配置は未実施） |
 | T4-6 | 調査用 branch（`probe/appcontainer`、`probe/win-timing`、`probe/office`）の扱いを決める | 利用者 | 0.1 | — | 完了（2026-12-02 に削除。probe/appcontainer `14c9a171`、probe/win-timing `ec7a9837`、probe/office `42398e68`） |
 | T4-7 | 初回 index の承認：`docs/06` §2 は初回の明示承認（非対話は exit 2）を定めるが、`crates/kio-app/src/index/command.rs` は検証済みの scope 登録をローカル走査の許可として扱う。どちらに揃えるか決める（P5 の統合で発見、既存の不一致） | 利用者＋Codex | 0.5 | — | 完了（D-20261202-01：実装に合わせ `docs/06` §2 を修正） |
 
