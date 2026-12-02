@@ -8,11 +8,9 @@ MVP は **「Evidence-grounded local knowledge archive」としての最小完�
 
 ---
 
-# 1. 初回スキャン前の承認
+# 1. 初回スキャン前の確認
 
-Kio はデフォルトで全 indexed scope を検索対象にし、全ファイルを管理対象にする。ただし、初回スキャンでは、対象範囲 preview、除外提案、明示承認を必須にする。
-
-目的はデフォルト全管理を弱めることではない。Kio が単なる検索インデックスではなく、原本を content-addressed object として保存する知識アーカイブであることを、ユーザーが理解したうえで開始するためである。
+Kio はデフォルトで全 indexed scope を検索対象にし、全ファイルを管理対象にする。`kio init` による scope の登録を、その scope のローカル走査の承認として扱う（D-20261202-01）。走査前に対象範囲と除外候補を確かめたいときは `kio index --preview` を使う。
 
 必須フロー:
 
@@ -91,8 +89,6 @@ Sensitive candidates (Tier B, 取り込み予定・要確認):
   db_credentials.yaml   filename matches *credentials*
   api_tokens.md         filename matches *token*
 ```
-
-非対話環境では、承認済み scope または `--yes`がない限り、`kio index` は失敗させる。
 
 ローカルスキャンの承認記録は `.kio/scope.json` の `scan_approval` に保存する。
 端末の外部送信状態と秘密送信確認は [07 §3](07-adapter-spec.md) に従う。

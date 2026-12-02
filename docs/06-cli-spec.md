@@ -439,17 +439,17 @@ object URI / hash 短縮形は同じ `status` / `path` / `temporary` に `object
 
 ---
 
-# 2. 初回スキャン承認 (init / index preview)
+# 2. ローカル走査の承認 (init / index preview)
 
 `index` / `snapshot create` の原本 byte 予算引数は [03 の原本保存契約](03-data-model.md#原本保存の資源境界)、
 `index` / `reindex` / `repair rebuild-db` の `--resource-tier standard|large` は
 [07 の抽出資源契約](07-adapter-spec.md#pdf--xlsx-の抽出資源-tier) に従う。
 
-未承認 scope に対する `kio index` は、raw object 保存・Adapter 実行を始める前に **対象範囲 preview** を表示し、明示承認を要求する。
+`kio init` による検証済みの scope 登録を、その scope のローカル走査の承認として扱う（D-20261202-01）。`kio index` は登録済み scope に対して承認を改めて求めない。ローカル走査は外部へ送信せず、外部送信は端末の送信状態（07 §3）で別に制御する。走査前に範囲を確かめたいときは preview を使う。
 
 ```bash
 kio index --preview     # preview のみ。何も書き込まない
-kio index --yes         # 非対話: ローカル取り込み承認のみ自動化 (CI 用。制約は下記)
+kio index --yes         # 承認記録を approval_method="yes" で残す (制約は下記)
 ```
 
 preview 内容:
@@ -467,9 +467,7 @@ preview 内容:
 - 現行 budget cap での推定完了時期 (cap 超過が予見される場合は承認前に警告 + 選択肢提示。[10-operations.md §1](10-operations.md))
 ```
 
-**非対話環境** (`isatty=false` / CI) では、承認済み scope または `--yes` がない限り `kio index` は **exit 2** で失敗する。
-
-**`--yes` の制約**: `--yes` が自動化できるのはローカル取り込みの承認のみである。
+**`--yes` の制約**: `--yes` が扱うのはローカル取り込みの承認記録のみである。
 
 ```text
 1. 新規の外部送信は端末の送信状態に従う (07 §3)。
@@ -595,7 +593,7 @@ purge は常に**全履歴**の raw 本文・派生 artifact を対象とする 
 
 - `--reason` は必須引数 (5 値の閉 enum: legal | privacy | misingest | copyright | other — [08-evidence-pointer-spec.md §4.1](08-evidence-pointer-spec.md) の purged_reason と同一)
 - 確認 prompt 必須 (`--yes` でスキップ可)
-  - (purge の `--yes` は確認プロンプトのスキップのみで、§2 の初回スキャン承認の `--yes` とは
+  - (purge の `--yes` は確認プロンプトのスキップのみで、§2 のローカル走査の承認記録の `--yes` とは
     独立。network opt-in を付与する効果はどちらにもない)
 - 結果 commit は `commit_type=purged`
 - 詳細は [05-runtime.md §3](05-runtime.md)

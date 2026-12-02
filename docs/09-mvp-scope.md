@@ -23,7 +23,7 @@
 - export (--to 必須)
 - time-travel search (--at / --all-history / --include-deleted)
 - ベースライン index (deterministic 抽出 + FTS。API キーなしで init→index→search→open が成立 — [01-positioning.md §3](01-positioning.md))
-- 初回スキャン preview + 明示承認
+- scope 登録によるローカル走査の承認 + 初回スキャン preview
 - budget guardrail (cost ceiling / kill switch)
 - purge 最小形 (tombstone + commit_type=purged + 検索除外 + ログスクラブ。M3-3 の完了条件)
 - kio evidence verify <pointer> / kio evidence verify --batch <pointers.jsonl>
@@ -146,7 +146,7 @@ symbolic link、UTF-8 でない file、`platform/` の規定外の file、この
 | `gc_policy` × `commit_type` 対応の schema | [05-runtime.md §2.2](05-runtime.md) |
 | JSON Schema validation | [06-cli-spec.md §10](06-cli-spec.md) |
 | 観測ログ `events.jsonl` / `errors.jsonl` | [06-cli-spec.md §12](06-cli-spec.md) |
-| 初回スキャン preview + 明示承認 / `.kioignore` | [06-cli-spec.md §2](06-cli-spec.md) / [10-operations.md §1](10-operations.md) |
+| scope 登録による走査承認・初回スキャン preview / `.kioignore` | [06-cli-spec.md §2](06-cli-spec.md) / [10-operations.md §1](10-operations.md) |
 | preview のコスト概算・budget 超過警告 | [06-cli-spec.md §2](06-cli-spec.md) / [10-operations.md §1](10-operations.md) |
 | Prepare / Markdownize (full + incremental) / Adapter 実行 | [07-adapter-spec.md](07-adapter-spec.md) / [04-pipeline.md §3](04-pipeline.md) |
 | 同梱 deterministic Adapter によるベースライン抽出 (normalized まで) | [07-adapter-spec.md §2.1](07-adapter-spec.md) |
