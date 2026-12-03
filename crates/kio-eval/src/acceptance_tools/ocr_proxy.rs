@@ -242,11 +242,11 @@ fn deadline_task(
             .0
             .lock()
             .ok()
-            .and_then(|done| wake.1.wait_timeout(done, timeout).ok());
-        let Some((_guard, wait)) = done else {
+            .and_then(|done| wake.1.wait_timeout_while(done, timeout, |done| !*done).ok());
+        let Some((done, _)) = done else {
             return;
         };
-        if !wait.timed_out()
+        if *done
             || ingest_finished
                 .as_ref()
                 .is_some_and(|finished| finished.load(Ordering::Acquire))
@@ -600,6 +600,21 @@ mod tests {
     use rustls::pki_types::{PrivatePkcs8KeyDer, ServerName};
     use rustls::{ClientConfig, ClientConnection, RootCertStore};
     use std::{fs, io::Cursor};
+
+    #[test]
+    fn dropping_a_guard_releases_its_deadline_tasks_even_before_they_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let limits = Limits {
+            ingest: Duration::from_secs(30),
+            total: Duration::from_secs(30),
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            drop(DeadlineGuard::new(&client, limits).unwrap());
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     fn tls_pair() -> (Arc<ServerConfig>, Arc<ClientConfig>, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
