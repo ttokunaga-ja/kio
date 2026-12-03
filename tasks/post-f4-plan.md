@@ -48,8 +48,8 @@
 | ID | 内容 | 担当 | 人日 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
 | T4-1 | Windows のコード規模を上限（14000 行）から下げ、余裕を作る | Codex `post-winsize` | 2 | — | 統合済み（13286 行） |
-| T4-2 | runner が強制的に失われたときの GPU リースの独立回収と、root 専用の残留リースの回復 | Codex | 3 | CP3 | 統合済み（`post-lease`。ホストの helper の再配置は未実施） |
-| T4-3 | 研究室ホストへ OCR イメージを digest を保って移し、`KIO_LAB_JUMP_HOST` を研究室に戻せるようにする | 統括 | 1 | — | 未着手 |
+| T4-2 | runner が強制的に失われたときの GPU リースの独立回収と、root 専用の残留リースの回復 | Codex | 3 | CP3 | 完了（`post-lease`。2026-12-03 に `7fed6391` を両台へ配置し、同じ tuple の Finish 2 回を確認） |
+| T4-3 | 研究室ホストへ OCR イメージを digest を保って移し、`KIO_LAB_JUMP_HOST` を研究室に戻せるようにする | 統括 | 1 | — | 移送完了（2026-12-03。RepoDigest・image ID 一致、4060 で HTTPS 200・観測・Finish を確認。`KIO_LAB_JUMP_HOST` の切替は v3 配置後） |
 | T4-4 | S4U の keepalive をサインアウト後に確かめる（ホストでの利用者の操作が要る） | 利用者＋統括 | 0.5 | — | 保留 |
 | T4-5 | 通常再構築時の UID drain、Windows SSH 設定の簡素化、ホスト成果物の再利用と再ハッシュの頻度の見直し | Codex | 2 | T4-2 | 統合済み（`post-hostops`：WSL 再適用は専用 unit だけを停止、manifest v3 の `host_artifact_sha256` で同一成果物は manifest だけを更新、共有照会の二重読みを削除。Windows sshd は複雑化と両台の Apply/Confirm が要るため見送り。両台への v3 配置は未実施） |
 | T4-6 | 調査用 branch（`probe/appcontainer`、`probe/win-timing`、`probe/office`）の扱いを決める | 利用者 | 0.1 | — | 完了（2026-12-02 に削除。probe/appcontainer `14c9a171`、probe/win-timing `ec7a9837`、probe/office `42398e68`） |
